@@ -7,6 +7,11 @@
 // on whom, flagged once it is stale. With `triage` (the inbox) every row also
 // carries the triage actions — buttons on hover or selection, keys from
 // lib/triage.ts — and `s` parks a task for someday instead of snoozing it.
+//
+// On a phone there is no hover and no keyboard selection: nothing is
+// selected until a row is tapped, and a tapped row opens a second line of
+// thumb-sized actions (triage, or snooze, plus the source document) under
+// its text instead of squeezing them onto the line beside it.
 import { Link as RouterLink, useNavigate } from "@tanstack/react-router";
 import {
   Archive,
@@ -14,6 +19,7 @@ import {
   CalendarDays,
   CalendarRange,
   ChevronRight,
+  ExternalLink,
   FileText,
   Hourglass,
   Repeat,
@@ -31,6 +37,7 @@ import { splitWikilinks } from "../lib/wikilinks.ts";
 import { useUi } from "../keys/UiContext.tsx";
 import { splitWorkItems } from "../lib/workItems.ts";
 import { useListNav } from "../keys/useListNav.ts";
+import { TOUCH_QUERY, useMediaQuery } from "../lib/useMediaQuery.ts";
 import { SnoozePopover } from "./SnoozePopover.tsx";
 import { TaskToNoteDialog } from "./TaskToNoteDialog.tsx";
 import { WorkItemLink } from "./WorkItemLink.tsx";
@@ -85,6 +92,11 @@ export function GroupedTaskList({
   // The task being turned into a note, while its dialog is up.
   const [noteTask, setNoteTask] = useState<Task | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // On touch, the row whose action line is open (by task id). Selection
+  // there follows taps only: the keyboard's row-0 default would otherwise
+  // open the first row's actions, unasked, under the user's thumb.
+  const touch = useMediaQuery(TOUCH_QUERY);
+  const [tapped, setTapped] = useState<string | null>(null);
   const isFolded = (group: TaskGroup) =>
     group.collapsible === true && !expanded.has(group.key);
   const visibleGroups = groups.map((group) =>
@@ -187,9 +199,19 @@ export function GroupedTaskList({
                   <TaskRow
                     key={task.id}
                     task={task}
-                    selected={navEnabled && start + at === nav.index}
+                    selected={
+                      touch
+                        ? tapped === task.id
+                        : navEnabled && start + at === nav.index
+                    }
                     rowRef={nav.rowRef(start + at)}
-                    onSelect={() => nav.setIndex(start + at)}
+                    onSelect={() => {
+                      nav.setIndex(start + at);
+                      // A second tap on the open row folds it away again.
+                      setTapped((current) =>
+                        current === task.id ? null : task.id,
+                      );
+                    }}
                     onToggle={() => toggleTask.mutate(task)}
                     showCompletedOn={showCompletedOn}
                     showWho={showWho}
@@ -296,8 +318,8 @@ function TaskRow({
 }: TaskRowProps) {
   const due = task.due ? dueInfo(task.due, todayISO()) : null;
   // Hidden until the row is hovered or selected; always there while a
-  // popover hangs off it. Selection is what a tap does, so on a phone the
-  // actions appear on the tapped row.
+  // popover hangs off it. Below md the inline buttons never show: a tapped
+  // row's TouchActions line carries them, at a size a thumb can hit.
   const reveal =
     picker !== null || selected
       ? ""
@@ -310,20 +332,26 @@ function TaskRow({
       // Off-screen rows skip style and layout (content-visibility), which
       // is most of a long list's first paint — but containment clips, and
       // the date popover hangs below the row, so a row with it open opts out.
-      className={`group relative flex min-h-8 items-center gap-2.5 px-2 py-1 outline-none ${
+      className={`group relative flex min-h-8 items-center gap-2.5 px-2 py-1 outline-none max-md:min-h-11 max-md:flex-wrap ${
         picker === null
           ? "[contain-intrinsic-size:auto_2rem] [content-visibility:auto]"
           : ""
       } ${selected ? "bg-selected" : "hover:bg-hover"}`}
     >
-      <input
-        type="checkbox"
-        checked={task.done}
-        onChange={onToggle}
+      {/* The label is the 44px touch target around a 14px box; its negative
+          margin keeps the row's layout as if it were the box alone. */}
+      <label
         onClick={(event) => event.stopPropagation()}
-        aria-label={`Toggle: ${task.text}`}
-        className="size-3.5 shrink-0 cursor-pointer rounded-sm accent-(--accent)"
-      />
+        className="-m-3.5 flex size-11 shrink-0 cursor-pointer items-center justify-center md:m-0 md:size-auto"
+      >
+        <input
+          type="checkbox"
+          checked={task.done}
+          onChange={onToggle}
+          aria-label={`Toggle: ${task.text}`}
+          className="size-3.5 cursor-pointer rounded-sm accent-(--accent)"
+        />
+      </label>
       {PRIORITY_DOT[task.priority] ? (
         <span
           className={`size-1.5 shrink-0 rounded-full ${PRIORITY_DOT[task.priority]}`}
@@ -337,7 +365,7 @@ function TaskRow({
       <span
         className={`min-w-0 flex-1 truncate text-sm ${
           task.done ? "text-muted line-through" : "text-body"
-        }`}
+        } ${selected ? "max-md:whitespace-normal max-md:break-words" : ""}`}
       >
         <InlineTaskText text={task.text} />
       </span>
@@ -351,7 +379,7 @@ function TaskRow({
       ) : null}
       {onTriage ? (
         <span
-          className={`flex shrink-0 items-center ${selected ? "" : "max-md:hidden"} ${reveal}`}
+          className={`flex shrink-0 items-center max-md:hidden ${reveal}`}
         >
           {TRIAGE_ACTIONS.map((action) => {
             const Icon = TRIAGE_ICON[action.key];
@@ -365,7 +393,7 @@ function TaskRow({
                 }}
                 aria-label={`${action.label}: ${task.text}`}
                 title={`${action.label} (${action.key})`}
-                className="flex size-6 items-center justify-center rounded text-muted hover:bg-border hover:text-heading max-md:size-8"
+                className="flex size-6 items-center justify-center rounded text-muted hover:bg-border hover:text-heading"
               >
                 <Icon className="size-3.5" aria-hidden="true" />
               </button>
@@ -415,7 +443,94 @@ function TaskRow({
       >
         {task.doc_title}
       </RouterLink>
+      {selected ? (
+        <TouchActions
+          task={task}
+          onTriage={onTriage}
+          onSnooze={() => {
+            if (picker) onPickerClose();
+            else onPickerOpen("due");
+          }}
+        />
+      ) : null}
     </li>
+  );
+}
+
+/** Short names for the triage buttons on a phone, where each sits under
+ *  its icon in a 44px cell and the keys they stand for are out of reach. */
+const TOUCH_TRIAGE_LABEL: Record<TriageKey, string> = {
+  t: "Today",
+  m: "Tomorrow",
+  w: "Next week",
+  d: "Date…",
+  f: "Defer…",
+  p: "Waiting",
+  s: "Someday",
+  n: "Note",
+};
+
+const TOUCH_ACTION_CLASS =
+  "flex min-h-11 flex-col items-center justify-center gap-0.5 rounded px-1 text-[10px] text-muted hover:bg-border hover:text-heading";
+
+/**
+ * A tapped row's action line, below md: only. Full width under the task
+ * text, in a grid of thumb-sized cells: the inbox's triage actions, or
+ * Snooze elsewhere, and always the way to the task's source note — the two
+ * things a phone had no way to reach.
+ */
+function TouchActions({
+  task,
+  onTriage,
+  onSnooze,
+}: {
+  task: Task;
+  onTriage?: (key: TriageKey) => void;
+  onSnooze: () => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={`Actions: ${task.text}`}
+      onClick={(event) => event.stopPropagation()}
+      className="grid basis-full grid-cols-5 gap-1 pb-1 md:hidden"
+    >
+      {onTriage ? (
+        TRIAGE_ACTIONS.map((action) => {
+          const Icon = TRIAGE_ICON[action.key];
+          return (
+            <button
+              key={action.key}
+              type="button"
+              onClick={() => onTriage(action.key)}
+              aria-label={`${action.label}: ${task.text}`}
+              className={TOUCH_ACTION_CLASS}
+            >
+              <Icon className="size-4" aria-hidden="true" />
+              {TOUCH_TRIAGE_LABEL[action.key]}
+            </button>
+          );
+        })
+      ) : (
+        <button
+          type="button"
+          onClick={onSnooze}
+          aria-label={`Snooze: ${task.text}`}
+          className={TOUCH_ACTION_CLASS}
+        >
+          <CalendarClock className="size-4" aria-hidden="true" />
+          Snooze
+        </button>
+      )}
+      <RouterLink
+        to={docHref(task.doc_path)}
+        aria-label={`Open ${task.doc_title}`}
+        className={TOUCH_ACTION_CLASS}
+      >
+        <ExternalLink className="size-4" aria-hidden="true" />
+        Open note
+      </RouterLink>
+    </div>
   );
 }
 

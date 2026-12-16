@@ -97,3 +97,63 @@ test("a note with a photo stays a note", async ({ page }) => {
   const inbox = await (await page.request.get("/api/v1/tasks?view=inbox")).text();
   expect(inbox).not.toContain("sketch from the offsite");
 });
+
+/** A note holding open tasks, created through the API; returns its path. */
+async function seedTasks(page: Page, title: string, lines: string[]) {
+  const res = await page.request.post("/api/v1/documents", {
+    data: {
+      type: "note",
+      title,
+      markdown: `# ${title}\n\n${lines.map((line) => `- [ ] ${line}`).join("\n")}\n`,
+    },
+  });
+  return (await res.json()).data.path as string;
+}
+
+test("inbox rows keep their text, and a tap opens thumb-sized actions", async ({
+  page,
+}) => {
+  await seedTasks(page, "Phone Triage", [
+    "phone-triage-one reply to the landlord about the lease renewal",
+    "phone-triage-two book the winter tyre swap",
+  ]);
+  await page.goto("/inbox");
+  const row = page.getByRole("listitem").filter({ hasText: "phone-triage-one" });
+  await expect(row).toBeVisible();
+  // The desktop key hint is not for a phone.
+  await expect(page.getByText("Select with j/k")).toBeHidden();
+  // Nothing is selected until a tap: no actions are waiting under the thumb.
+  await expect(page.getByRole("group", { name: /^Actions:/ })).toHaveCount(0);
+  // The text has the row to itself, not ~50px beside eight buttons.
+  const text = row.getByText("phone-triage-one", { exact: false });
+  expect((await box(page, text)).width).toBeGreaterThan(200);
+
+  await text.tap();
+  const actions = row.getByRole("group", { name: /^Actions:/ });
+  await expect(actions).toBeVisible();
+  const today = actions.getByRole("button", { name: /^Due today:/ });
+  expect((await box(page, today)).height).toBeGreaterThanOrEqual(44);
+  await expect(actions.getByRole("link", { name: /^Open / })).toBeVisible();
+  await today.tap();
+  await expect(row).toHaveCount(0);
+});
+
+test("outside the inbox a tapped task offers Snooze and its note", async ({
+  page,
+}) => {
+  const day = new Date();
+  const iso = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+  await seedTasks(page, "Phone Today", [`phone-today-task water the plants 📅 ${iso}`]);
+  await page.goto("/tasks/today");
+  const row = page.getByRole("listitem").filter({ hasText: "phone-today-task" });
+  // A 44px target for the checkbox, around the 14px box.
+  const label = row.locator("label").first();
+  const hit = await box(page, label);
+  expect(hit.width).toBeGreaterThanOrEqual(44);
+  expect(hit.height).toBeGreaterThanOrEqual(44);
+
+  await row.getByText("phone-today-task", { exact: false }).tap();
+  await expect(row.getByRole("button", { name: /^Snooze:/ })).toBeVisible();
+  await row.getByRole("link", { name: "Open Phone Today" }).tap();
+  await expect(page).toHaveURL(/phone-today/);
+});
