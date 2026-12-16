@@ -326,7 +326,7 @@ function useEscape(open: boolean, onClose: () => void) {
 }
 
 /** The task's metadata as a small form; Apply rewrites the line. */
-function TaskDetails({
+export function TaskDetails({
   task,
   onApply,
   onClose,
@@ -354,7 +354,7 @@ function TaskDetails({
           // A task with no words is not a task; the serializer would write a
           // bare checkbox no view could name.
           if (draft.text.trim() === "") return;
-          onApply(draft);
+          onApply({ ...draft, recur: draft.recur.trim() });
         }}
         className="absolute top-full left-0 z-20 mt-1 grid w-64 grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 rounded border border-border bg-raised p-3 font-sans text-xs shadow-lg"
       >
@@ -417,7 +417,9 @@ function TaskDetails({
           id="task-repeat"
           value={draft.recur}
           onChange={(event) =>
-            setDraft({ ...draft, recur: event.target.value.trim() })
+            // Raw while typing: the spec is words ("every week"), and
+            // trimming each keystroke ate the space before the next word.
+            setDraft({ ...draft, recur: event.target.value })
           }
           placeholder="every week"
           className={field}
