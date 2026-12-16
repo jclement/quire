@@ -390,7 +390,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="flex h-dvh flex-col print:block print:h-auto">
       <Header onMenu={() => setDrawerOpen(true)} />
       <div className="flex min-h-0 flex-1 print:block">
-        <aside className="hidden w-48 shrink-0 border-r border-border bg-raised md:block print:hidden">
+        <aside className="hidden w-48 shrink-0 overflow-y-auto border-r border-border bg-raised md:block print:hidden">
           <NavSections />
         </aside>
         <main className="min-w-0 flex-1 overflow-y-auto print:overflow-y-visible">
