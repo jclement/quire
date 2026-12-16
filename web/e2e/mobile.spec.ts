@@ -227,11 +227,13 @@ test("a checkbox in a rendered note has a thumb-sized target", async ({
   await page.goto(`/doc/${path}`);
   const checkbox = page.getByRole("checkbox", { name: /phone-checkbox/ });
   await expect(checkbox).toBeVisible();
+  // The label (box plus its margin) overhung by 15px on every side.
   const hit = await checkbox.evaluate((input) => {
     const before = getComputedStyle(input.parentElement!, "::before");
-    return { width: before.width, height: before.height };
+    return [parseFloat(before.width), parseFloat(before.height)];
   });
-  expect(hit).toEqual({ width: "44px", height: "44px" });
+  expect(hit[0]).toBeGreaterThanOrEqual(44);
+  expect(hit[1]).toBeGreaterThanOrEqual(44);
 });
 
 test("a quick swipe across the projects board scrolls it, not a card", async ({
