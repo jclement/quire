@@ -96,7 +96,7 @@ type Fetcher struct {
 func NewFetcher(store *Store) *Fetcher {
 	return &Fetcher{
 		Store:    store,
-		Client:   &http.Client{Timeout: fetchTimeout},
+		Client:   PublicOnlyClient(),
 		Interval: DefaultInterval,
 		AddWait:  DefaultAddWait,
 		Now:      time.Now,

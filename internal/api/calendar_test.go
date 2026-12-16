@@ -30,6 +30,7 @@ func TestCalendarRoutes(t *testing.T) {
 
 	ts := newTestServerWith(t, func(svc *service.Service) {
 		svc.Feeds = calendar.NewFetcher(calendar.OpenStore(filepath.Join(t.TempDir(), "feeds.json")))
+		svc.Feeds.AllowPrivateAddresses() // the feed is an httptest server on loopback
 	})
 
 	for _, call := range []struct {

@@ -28,6 +28,7 @@ func newTestFetcher(t *testing.T, url string) (*Fetcher, *time.Time) {
 		}
 	}
 	fetcher := NewFetcher(store)
+	fetcher.AllowPrivateAddresses() // the feeds are httptest servers on loopback
 	now := time.Date(2026, 9, 29, 9, 0, 0, 0, time.UTC)
 	fetcher.Now = func() time.Time { return now }
 	return fetcher, &now
