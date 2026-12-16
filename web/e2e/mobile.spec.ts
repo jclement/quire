@@ -157,3 +157,58 @@ test("outside the inbox a tapped task offers Snooze and its note", async ({
   await row.getByRole("link", { name: "Open Phone Today" }).tap();
   await expect(page).toHaveURL(/phone-today/);
 });
+
+test("a wide table scrolls in its own box, Edit table sits above it", async ({
+  page,
+}) => {
+  const res = await page.request.post("/api/v1/documents", {
+    data: {
+      type: "note",
+      title: "Phone Wide Table",
+      markdown:
+        "# Phone Wide Table\n\n" +
+        "| Project | Owner | Status | Budget | Start Date | Target Date |\n" +
+        "| --- | --- | --- | --- | --- | --- |\n" +
+        "| Water reuse pilot | Sarah Chen | In progress | 120000 | 2026-01-05 | 2026-06-30 |\n",
+    },
+  });
+  const path = (await res.json()).data.path as string;
+  await page.goto(`/doc/${path}`);
+  const table = page.getByRole("table");
+  await expect(table).toBeVisible();
+  // The page itself never scrolls sideways.
+  const overflow = await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    return main.scrollWidth - main.clientWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(0);
+  // The button is in a row of its own, not over the header cells.
+  const button = await box(page, page.getByRole("button", { name: "Edit table" }));
+  const header = await box(page, table.getByRole("columnheader").first());
+  expect(button.y + button.height).toBeLessThanOrEqual(header.y);
+});
+
+test("editing a long note keeps Done and the toolbar on screen", async ({
+  page,
+}) => {
+  const body = Array.from({ length: 150 }, (_, i) => `line ${i + 1}`).join("\n");
+  const res = await page.request.post("/api/v1/documents", {
+    data: { type: "note", title: "Phone Long Edit", markdown: `# Phone Long Edit\n\n${body}\n` },
+  });
+  const path = (await res.json()).data.path as string;
+  await page.goto(`/doc/${path}?edit=true`);
+  const toolbar = page.getByRole("toolbar", { name: "Editor tools" });
+  await expect(toolbar).toBeVisible();
+  await page.locator("main").evaluate((main) => main.scrollBy(0, 2000));
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  const doneBox = await box(page, done);
+  const toolbarBox = await box(page, toolbar);
+  expect(doneBox.y).toBeGreaterThanOrEqual(0);
+  expect(toolbarBox.y).toBeGreaterThanOrEqual(0);
+  expect(doneBox.height).toBeGreaterThanOrEqual(44);
+  // A toolbar button is a thumb-sized target.
+  const heading = await box(page, toolbar.getByRole("button", { name: "Heading" }));
+  expect(heading.height).toBeGreaterThanOrEqual(44);
+  await done.tap();
+  await expect(toolbar).toHaveCount(0);
+});

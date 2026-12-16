@@ -90,3 +90,28 @@ test("the palette reformats every table from read mode", async ({ page }) => {
   expect(body).toContain("| a   | b   |");
   expect(body).toContain("prose");
 });
+
+test("split mode widens the page, and a wide preview table scrolls in place", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const wide =
+    "# Split Wide\n\n" +
+    "| Project | Owner | Status | Budget | Start Date | Target Date | Region | Notes |\n" +
+    "| --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+    "| Water reuse pilot phase two | Sarah Chen | In progress | 120000 | 2026-01-05 | 2026-06-30 | North | waiting on the permit office |\n";
+  await openInEditor(page, "Split Wide", wide);
+  await page.getByRole("group", { name: "View mode" }).getByRole("button", { name: "Split" }).click();
+  await expect(page.locator("article[data-wide]")).toHaveCount(1);
+  const preview = page.getByRole("table");
+  await expect(preview).toBeVisible();
+  // The table scrolls inside its own box rather than spilling over the rail.
+  const spill = await preview.evaluate((table) => {
+    const scroller = table.parentElement!;
+    return scroller.getBoundingClientRect().right - scroller.parentElement!.getBoundingClientRect().right;
+  });
+  expect(spill).toBeLessThanOrEqual(1);
+  const sideways = await page.evaluate(() => {
+    const main = document.querySelector("main")!;
+    return main.scrollWidth - main.clientWidth;
+  });
+  expect(sideways).toBeLessThanOrEqual(0);
+});

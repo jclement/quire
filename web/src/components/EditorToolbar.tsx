@@ -31,8 +31,10 @@ interface EditorToolbarProps {
   onInsertDrawing: () => void;
 }
 
+/** 44px on a phone, where the row still fits in one line of a 390px
+ *  screen; the dense 28px from md: up. */
 const BUTTON =
-  "flex size-7 items-center justify-center rounded border border-border text-body hover:bg-hover hover:text-heading disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-body";
+  "flex size-11 md:size-7 items-center justify-center rounded border border-border text-body hover:bg-hover hover:text-heading disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-body";
 
 /** Keeps the editor focused through a click, so the command lands on the
  * cursor the person can see. Popovers with inputs opt out. */
@@ -52,10 +54,9 @@ export function EditorToolbar({
     <div
       role="toolbar"
       aria-label="Editor tools"
-      // Sticky to the top of the scrolling page, so it is there however far
-      // down a long note the cursor is; the background hides text passing
-      // beneath it.
-      className="sticky top-0 z-10 -mx-1 mb-1.5 flex flex-wrap items-center gap-0.5 border-b border-border bg-surface px-1 py-1.5 md:static print:hidden"
+// The page pins it: DocumentScreen's header block on desktop, its
+      // mobile edit bar on a phone.
+      className="-mx-1 mb-1.5 flex flex-wrap items-center gap-0.5 border-b border-border bg-surface px-1 py-1.5 print:hidden"
     >
       <Menu
         open={open === "heading"}

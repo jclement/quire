@@ -32,7 +32,14 @@ export const cursorBreathingRoom = EditorView.scrollMargins.of(() => {
   // it is display:none on desktop, where this correctly contributes 0.
   const bar = document.querySelector('nav[aria-label="Primary"]');
   const covered = bar ? bar.getBoundingClientRect().height : 0;
-  return { bottom: BOTTOM_GUTTER_PX + covered };
+  // On a phone the edit bar (Done + toolbar) is pinned over the top of the
+  // page in the same way; on desktop it is static and adds nothing.
+  const pinned = document.querySelector<HTMLElement>("[data-pinned-edit-bar]");
+  const top =
+    pinned && getComputedStyle(pinned).position === "sticky"
+      ? pinned.getBoundingClientRect().height
+      : 0;
+  return { top, bottom: BOTTOM_GUTTER_PX + covered };
 });
 
 export const editorTheme = EditorView.theme({

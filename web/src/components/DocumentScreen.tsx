@@ -8,6 +8,7 @@
 import { Link as RouterLink } from "@tanstack/react-router";
 import {
   AlertTriangle,
+  Check,
   FileQuestion,
   FolderPen,
   HelpCircle,
@@ -331,11 +332,18 @@ function DocumentView({
 
   const typeInfo = DOC_TYPE_INFO[doc.type];
   return (
-    <article className="flex min-h-full flex-col">
+    // Split mode needs the width: data-wide lets the shell's column grow,
+    // so a wide table in the preview is not squeezed against the rail.
+    <article
+      className="flex min-h-full flex-col"
+      data-wide={mode === "split" ? "" : undefined}
+    >
       {/* On desktop the header (title, mode, share, menu) stays put while the
-          note scrolls; on a phone only the editor toolbar does, since the
-          header would eat the screen. */}
-      <div className="md:sticky md:-top-4 md:z-10 md:-mt-4 md:bg-surface md:pt-4">
+          note scrolls; on a phone only the edit bar does (Done, save status,
+          toolbar), since the header would eat the screen. This wrapper is
+          display: contents there, so the edit bar's sticky box is the whole
+          article and not this block, which ends right below it. */}
+      <div className="contents md:sticky md:-top-4 md:z-10 md:-mt-4 md:block md:bg-surface md:pt-4">
         <header className="mb-3 flex items-center gap-2 border-b border-border pb-3">
           <typeInfo.icon
             className="size-4 shrink-0 text-muted"
@@ -354,7 +362,7 @@ function DocumentView({
           </span>
           {mode !== "read" ? (
             <span
-              className={`font-mono text-[10px] print:hidden ${STATUS_LABEL[save.status].classes}`}
+              className={`hidden font-mono text-[10px] md:inline print:hidden ${STATUS_LABEL[save.status].classes}`}
             >
               {STATUS_LABEL[save.status].text}
             </span>
@@ -365,7 +373,7 @@ function DocumentView({
             onClick={() => setOverlay("markdownHelp", true)}
             aria-label="Markdown help"
             title="Markdown reference"
-            className="flex size-7 items-center justify-center rounded border border-border text-muted hover:bg-hover hover:text-heading print:hidden"
+            className="flex size-11 md:size-7 items-center justify-center rounded border border-border text-muted hover:bg-hover hover:text-heading print:hidden"
           >
             <HelpCircle className="size-3.5" aria-hidden="true" />
           </button>
@@ -375,7 +383,7 @@ function DocumentView({
             aria-label="Share this document"
             aria-pressed={isShared}
             title={isShared ? "Shared — manage its links" : "Share"}
-            className={`flex size-7 items-center justify-center rounded border print:hidden ${
+            className={`flex size-11 md:size-7 items-center justify-center rounded border print:hidden ${
               isShared
                 ? "border-accent bg-accent/10 text-accent hover:opacity-90"
                 : "border-border text-muted hover:bg-hover hover:text-heading"
@@ -392,14 +400,16 @@ function DocumentView({
               )
             }
           />
-          <button
-            type="button"
-            onClick={mode === "read" ? () => setMode("edit") : exitEdit}
-            className="flex h-7 items-center gap-1.5 rounded border border-border px-2 text-xs text-body hover:bg-hover hover:text-heading md:hidden print:hidden"
-          >
-            <Pencil className="size-3" aria-hidden="true" />
-            {mode === "read" ? "Edit" : "Done"}
-          </button>
+          {mode === "read" ? (
+            <button
+              type="button"
+              onClick={() => setMode("edit")}
+              className="flex h-11 items-center gap-1.5 rounded border border-border px-3 text-xs text-body hover:bg-hover hover:text-heading md:hidden print:hidden"
+            >
+              <Pencil className="size-3" aria-hidden="true" />
+              Edit
+            </button>
+          ) : null}
         </header>
         {/* The properties strip lives with the header in both modes; while
           editing it syncs through the buffer, and the toolbar joins it. */}
@@ -408,17 +418,39 @@ function DocumentView({
         ) : (
           <>
             <FrontmatterStrip doc={doc} sync={stripSync} />
-            <Suspense fallback={null}>
-              <EditorToolbar
-                context={editorContext}
-                run={(command) => editorRef.current?.run(command)}
-                onInsertDrawing={() =>
-                  insertDrawingInto(path).catch(() =>
-                    toast("Couldn't create a drawing — reload and try again"),
-                  )
-                }
-              />
-            </Suspense>
+            {/* Pinned to the top of the screen on a phone however long the
+                note; on desktop it rides in the sticky header block. */}
+            <div
+              data-pinned-edit-bar
+              className="sticky top-0 z-10 bg-surface md:static md:z-auto"
+            >
+              <div className="flex items-center gap-2 pt-1 md:hidden print:hidden">
+                <span
+                  className={`font-mono text-[10px] ${STATUS_LABEL[save.status].classes}`}
+                >
+                  {STATUS_LABEL[save.status].text}
+                </span>
+                <button
+                  type="button"
+                  onClick={exitEdit}
+                  className="ml-auto flex h-11 items-center gap-1.5 rounded border border-border px-3 text-xs text-body hover:bg-hover hover:text-heading"
+                >
+                  <Check className="size-3.5" aria-hidden="true" />
+                  Done
+                </button>
+              </div>
+              <Suspense fallback={null}>
+                <EditorToolbar
+                  context={editorContext}
+                  run={(command) => editorRef.current?.run(command)}
+                  onInsertDrawing={() =>
+                    insertDrawingInto(path).catch(() =>
+                      toast("Couldn't create a drawing — reload and try again"),
+                    )
+                  }
+                />
+              </Suspense>
+            </div>
           </>
         )}
       </div>
@@ -589,7 +621,7 @@ function DocMenu({
         onClick={() => setOpen(!open)}
         aria-label="Document actions"
         aria-expanded={open}
-        className="flex size-7 items-center justify-center rounded border border-border text-muted hover:bg-hover hover:text-heading"
+        className="flex size-11 md:size-7 items-center justify-center rounded border border-border text-muted hover:bg-hover hover:text-heading"
       >
         <MoreHorizontal className="size-3.5" aria-hidden="true" />
       </button>
