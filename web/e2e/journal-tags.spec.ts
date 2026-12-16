@@ -129,9 +129,10 @@ test("MCP advertises the new tools with annotations", async ({ request }) => {
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
     data: { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } } },
   });
-  const sid = init.headers()["mcp-session-id"];
-  expect(sid).toBeTruthy();
-  const h = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": sid! };
+  expect(init.ok()).toBe(true);
+  // /mcp is stateless: no session is issued, and every request stands alone.
+  expect(init.headers()["mcp-session-id"]).toBeUndefined();
+  const h = { "content-type": "application/json", accept: "application/json, text/event-stream" };
   await request.post("/mcp", { headers: h, data: { jsonrpc: "2.0", method: "notifications/initialized" } });
   const list = await request.post("/mcp", { headers: h, data: { jsonrpc: "2.0", id: 2, method: "tools/list" } });
   const body = await list.text();
