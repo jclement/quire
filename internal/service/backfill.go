@@ -211,7 +211,7 @@ func (s *Service) applyDescriptions(doc string, described map[string]string) (bo
 		if !changed {
 			return false, nil
 		}
-		_, err = s.Vault.WriteKeepingModTime(doc, []byte(content), f.SHA256, f.ModTime)
+		_, err = s.vaultWriteKeepingModTime(doc, []byte(content), f.SHA256, f.ModTime)
 		if errors.Is(err, vault.ErrConflict) {
 			continue
 		}

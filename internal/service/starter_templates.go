@@ -207,7 +207,7 @@ func (s *Service) InstallStarterTemplates() ([]string, error) {
 		if s.Vault.Exists(path) {
 			continue
 		}
-		if _, err := s.Vault.Write(path, []byte(content), ""); err != nil {
+		if _, err := s.vaultWrite(path, []byte(content), ""); err != nil {
 			return written, fmt.Errorf("writing %s: %w", path, err)
 		}
 		if _, err := s.Index.IndexFile(path); err != nil {

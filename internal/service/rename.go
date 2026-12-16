@@ -22,6 +22,13 @@ func (s *Service) RenameDocument(oldPath, newPath string, rewriteLinks bool) (Re
 	if err := vault.ValidatePath(newPath); err != nil {
 		return RenameResult{}, err
 	}
+	// Checked up front, not left to the write and delete below: refusing
+	// half-way would leave the file copied but not moved.
+	for _, p := range []string{oldPath, newPath} {
+		if err := s.checkWritable(p); err != nil {
+			return RenameResult{}, err
+		}
+	}
 	if !strings.HasSuffix(newPath, ".md") {
 		return RenameResult{}, fmt.Errorf("new path must end in .md")
 	}
@@ -85,7 +92,7 @@ func (s *Service) RenameDocument(oldPath, newPath string, rewriteLinks bool) (Re
 	if err != nil {
 		return RenameResult{}, err
 	}
-	if _, err := s.Vault.Write(newPath, content, ""); err != nil {
+	if _, err := s.vaultWrite(newPath, content, ""); err != nil {
 		return RenameResult{}, err
 	}
 	if _, err := s.Index.IndexFile(newPath); err != nil {
@@ -96,6 +103,12 @@ func (s *Service) RenameDocument(oldPath, newPath string, rewriteLinks bool) (Re
 		for _, src := range backlinks {
 			if src.Path == oldPath {
 				continue // moved above, with the file
+			}
+			if s.checkWritable(src.Path) != nil {
+				// A delegated caller may move a note the owner's guidance
+				// links to, but not rewrite the guidance; the link there
+				// is left for the owner to repair.
+				continue
 			}
 			changed, err := s.rewriteLinksIn(src.Path, dying, newStem)
 			if err != nil {
@@ -109,7 +122,7 @@ func (s *Service) RenameDocument(oldPath, newPath string, rewriteLinks bool) (Re
 
 	// Only the content the move copied may be deleted: an edit saved into
 	// the old path since then exists nowhere else.
-	if err := s.Vault.DeleteIfUnchanged(oldPath, old.SHA256); err != nil {
+	if err := s.vaultDeleteIfUnchanged(oldPath, old.SHA256); err != nil {
 		if errors.Is(err, vault.ErrConflict) {
 			return RenameResult{}, fmt.Errorf("%s was edited during the move, so it was kept alongside %s — copy the edit across and delete it: %w",
 				oldPath, newPath, err)

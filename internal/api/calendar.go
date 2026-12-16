@@ -24,8 +24,8 @@ func (s *Server) calendarRoutes(mux Router) {
 	mux.HandleFunc("GET /api/v1/meeting-prep", s.handleMeetingPrep)
 }
 
-func (s *Server) handleListCalendarFeeds(w http.ResponseWriter, _ *http.Request) {
-	feeds, err := s.Service.CalendarFeeds()
+func (s *Server) handleListCalendarFeeds(w http.ResponseWriter, r *http.Request) {
+	feeds, err := s.svc(r).CalendarFeeds()
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -43,7 +43,7 @@ func (s *Server) handleAddCalendarFeed(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	feeds, err := s.Service.AddCalendarFeed(r.Context(), body.URL)
+	feeds, err := s.svc(r).AddCalendarFeed(r.Context(), body.URL)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -52,7 +52,7 @@ func (s *Server) handleAddCalendarFeed(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRemoveCalendarFeed(w http.ResponseWriter, r *http.Request) {
-	removed, err := s.Service.RemoveCalendarFeed(r.PathValue("id"))
+	removed, err := s.svc(r).RemoveCalendarFeed(r.PathValue("id"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -65,7 +65,7 @@ func (s *Server) handleRemoveCalendarFeed(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleRefreshCalendar(w http.ResponseWriter, r *http.Request) {
-	feeds, err := s.Service.RefreshCalendar(r.Context())
+	feeds, err := s.svc(r).RefreshCalendar(r.Context())
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -75,7 +75,7 @@ func (s *Server) handleRefreshCalendar(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCalendarEvents(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	events, err := s.Service.CalendarEvents(q.Get("from"), q.Get("to"))
+	events, err := s.svc(r).CalendarEvents(q.Get("from"), q.Get("to"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -93,7 +93,7 @@ func (s *Server) handleMeetingFromEvent(w http.ResponseWriter, r *http.Request) 
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	doc, created, err := s.Service.CreateMeetingFromEvent(body.UID, body.Date)
+	doc, created, err := s.svc(r).CreateMeetingFromEvent(body.UID, body.Date)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -115,9 +115,9 @@ func (s *Server) handleMeetingPrep(w http.ResponseWriter, r *http.Request) {
 	)
 	switch {
 	case q.Get("path") != "":
-		prep, err = s.Service.MeetingPrep(q.Get("path"))
+		prep, err = s.svc(r).MeetingPrep(q.Get("path"))
 	case q.Get("event_uid") != "":
-		prep, err = s.Service.MeetingPrepForEvent(q.Get("event_uid"), q.Get("date"))
+		prep, err = s.svc(r).MeetingPrepForEvent(q.Get("event_uid"), q.Get("date"))
 	default:
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "pass path (a meeting note) or event_uid (a calendar event)")
 		return

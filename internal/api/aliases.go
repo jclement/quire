@@ -15,7 +15,7 @@ func (s *Server) handleAddAlias(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	doc, err := s.Service.AddAlias(body.Path, body.Alias)
+	doc, err := s.svc(r).AddAlias(body.Path, body.Alias)
 	if err != nil {
 		writeServiceError(w, err)
 		return

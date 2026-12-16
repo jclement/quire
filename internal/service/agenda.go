@@ -350,7 +350,7 @@ func (s *Service) CreateMeetingFromEvent(uid, day string) (doc Document, created
 	if err != nil {
 		return Document{}, false, err
 	}
-	f, err := s.Vault.Write(path, content, "")
+	f, err := s.vaultWrite(path, content, "")
 	if errors.Is(err, vault.ErrConflict) {
 		// Something outside this process created the path in between. If it
 		// is this occurrence's note, that is the answer; if not, say so.

@@ -47,13 +47,16 @@ type Service struct {
 	// Now allows tests to pin the clock.
 	Now func() time.Time
 	// edits serialises re-derivable edits per path (see edits.go).
-	edits vault.PathLocks
+	edits *vault.PathLocks
+	// restricted marks a view for a delegated caller (see guard.go): it
+	// refuses to change owner-only paths.
+	restricted bool
 }
 
 // New returns a Service whose clock reads in the configured time zone
 // (Settings, once assigned; the server's own until then).
 func New(v *vault.Vault, ix *index.Index) *Service {
-	s := &Service{Vault: v, Index: ix}
+	s := &Service{Vault: v, Index: ix, edits: &vault.PathLocks{}}
 	s.Now = func() time.Time { return time.Now().In(s.Location()) }
 	return s
 }
@@ -350,7 +353,7 @@ func (s *Service) UpdateDocument(path, content, baseSHA string) (Document, error
 	if beforeWriteHook != nil {
 		beforeWriteHook(path)
 	}
-	f, err := s.Vault.Write(path, []byte(content), baseSHA)
+	f, err := s.vaultWrite(path, []byte(content), baseSHA)
 	if err != nil {
 		return Document{}, err
 	}
@@ -418,7 +421,7 @@ func (s *Service) CreateDocumentWith(docType vault.DocType, title, body string, 
 		content = vault.SetFrontmatterKey(content, kv[0], kv[1])
 	}
 
-	f, err := s.Vault.Write(path, content, "")
+	f, err := s.vaultWrite(path, content, "")
 	if err != nil {
 		return Document{}, err
 	}
@@ -526,7 +529,7 @@ func TasksFromRows(rows []index.TaskRow) []Task { return tasksFromRows(rows) }
 
 // DeleteDocument removes a document and its index rows.
 func (s *Service) DeleteDocument(path string) error {
-	if err := s.Vault.Delete(path); err != nil {
+	if err := s.vaultDelete(path); err != nil {
 		return err
 	}
 	return s.Index.Remove(path)
@@ -597,7 +600,7 @@ func (s *Service) EnsureDaily(date string) (Document, error) {
 			}
 		}
 	}
-	f, err := s.Vault.Write(path, content, "")
+	f, err := s.vaultWrite(path, content, "")
 	if errors.Is(err, vault.ErrConflict) {
 		// Another request created the day between the check and the
 		// write. Its note is as good as ours, and the caller only wanted

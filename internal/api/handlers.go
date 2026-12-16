@@ -18,8 +18,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Status:          "ok",
 		Version:         s.Version,
 		UpdateAvailable: available,
-		SemanticSearch:  s.Service.SemanticEnabled(),
-		Vision:          s.Service.VisionEnabled(),
+		SemanticSearch:  s.svc(r).SemanticEnabled(),
+		Vision:          s.svc(r).VisionEnabled(),
 		Git:             s.Git,
 	})
 }
@@ -28,7 +28,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListDocuments(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	docs, err := s.Service.ListDocuments(r.URL.Query().Get("type"), r.URL.Query().Get("q"), r.URL.Query().Get("area"), limit)
+	docs, err := s.svc(r).ListDocuments(r.URL.Query().Get("type"), r.URL.Query().Get("q"), r.URL.Query().Get("area"), limit)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -37,7 +37,7 @@ func (s *Server) handleListDocuments(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetDocument(w http.ResponseWriter, r *http.Request) {
-	doc, err := s.Service.GetDocument(r.PathValue("path"))
+	doc, err := s.svc(r).GetDocument(r.PathValue("path"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -53,7 +53,7 @@ func (s *Server) handleUpdateDocument(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	doc, err := s.Service.UpdateDocument(r.PathValue("path"), body.Markdown, body.BaseSHA256)
+	doc, err := s.svc(r).UpdateDocument(r.PathValue("path"), body.Markdown, body.BaseSHA256)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -83,7 +83,7 @@ func (s *Server) handleCreateDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "title is required")
 		return
 	}
-	doc, err := s.Service.CreateDocumentWith(docType, body.Title, body.Markdown, service.CreateOptions{Area: body.Area, Template: body.Template})
+	doc, err := s.svc(r).CreateDocumentWith(docType, body.Title, body.Markdown, service.CreateOptions{Area: body.Area, Template: body.Template})
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -92,7 +92,7 @@ func (s *Server) handleCreateDocument(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteDocument(w http.ResponseWriter, r *http.Request) {
-	if err := s.Service.DeleteDocument(r.PathValue("path")); err != nil {
+	if err := s.svc(r).DeleteDocument(r.PathValue("path")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -108,7 +108,7 @@ func (s *Server) handleRenameDocument(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	result, err := s.Service.RenameDocument(body.Path, body.NewPath, body.RewriteLinks)
+	result, err := s.svc(r).RenameDocument(body.Path, body.NewPath, body.RewriteLinks)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -126,7 +126,7 @@ func (s *Server) handleSetFrontmatter(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	doc, err := s.Service.SetFrontmatter(r.PathValue("path"), body.Set, body.BaseSHA256)
+	doc, err := s.svc(r).SetFrontmatter(r.PathValue("path"), body.Set, body.BaseSHA256)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -149,9 +149,9 @@ func (s *Server) handleLink(w http.ResponseWriter, r *http.Request) {
 	var doc service.Document
 	var err error
 	if body.Remove {
-		doc, err = s.Service.UnlinkEntity(body.Path, body.Key, body.Target)
+		doc, err = s.svc(r).UnlinkEntity(body.Path, body.Key, body.Target)
 	} else {
-		doc, err = s.Service.LinkEntity(body.Path, body.Key, body.Target)
+		doc, err = s.svc(r).LinkEntity(body.Path, body.Key, body.Target)
 	}
 	if err != nil {
 		writeServiceError(w, err)
@@ -166,7 +166,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	q := r.URL.Query()
 	if q.Get("mode") == "semantic" {
-		hits, err := s.Service.SemanticSearch(r.Context(), q.Get("q"), limit, q.Get("area"))
+		hits, err := s.svc(r).SemanticSearch(r.Context(), q.Get("q"), limit, q.Get("area"))
 		if err != nil {
 			writeServiceError(w, err)
 			return
@@ -174,7 +174,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeData(w, http.StatusOK, hits)
 		return
 	}
-	hits, err := s.Service.Search(q.Get("q"), limit)
+	hits, err := s.svc(r).Search(q.Get("q"), limit)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -186,7 +186,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 // /documents/{path}/related route because {path...} must end the pattern.
 func (s *Server) handleRelated(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	hits, err := s.Service.RelatedDocuments(r.URL.Query().Get("path"), limit)
+	hits, err := s.svc(r).RelatedDocuments(r.URL.Query().Get("path"), limit)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -194,8 +194,8 @@ func (s *Server) handleRelated(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, hits)
 }
 
-func (s *Server) handleSemanticStatus(w http.ResponseWriter, _ *http.Request) {
-	writeData(w, http.StatusOK, s.Service.SemanticStatus())
+func (s *Server) handleSemanticStatus(w http.ResponseWriter, r *http.Request) {
+	writeData(w, http.StatusOK, s.svc(r).SemanticStatus())
 }
 
 // ---- tasks ----
@@ -205,7 +205,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	if view == "" {
 		view = "today"
 	}
-	tasks, err := s.Service.TasksIn(view, r.URL.Query().Get("area"))
+	tasks, err := s.svc(r).TasksIn(view, r.URL.Query().Get("area"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "unknown task view")
 		return
@@ -231,7 +231,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	task, err := s.Service.CreateTaskWith(service.TaskSpec{
+	task, err := s.svc(r).CreateTaskWith(service.TaskSpec{
 		Path: body.Path, Text: body.Text, Due: body.Due, Defer: body.Defer,
 		Priority: body.Priority, Waiting: body.Waiting, WaitingOn: body.WaitingOn,
 		Recur: body.Recur, Section: body.Section,
@@ -248,7 +248,7 @@ func (s *Server) handleEditTask(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &edit) {
 		return
 	}
-	task, err := s.Service.EditTask(r.PathValue("id"), edit)
+	task, err := s.svc(r).EditTask(r.PathValue("id"), edit)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -270,9 +270,9 @@ func (s *Server) handleToggleTask(w http.ResponseWriter, r *http.Request) {
 	var task service.Task
 	var err error
 	if body.Done != nil {
-		task, err = s.Service.SetTaskDone(r.PathValue("id"), *body.Done)
+		task, err = s.svc(r).SetTaskDone(r.PathValue("id"), *body.Done)
 	} else {
-		task, err = s.Service.ToggleTask(r.PathValue("id"))
+		task, err = s.svc(r).ToggleTask(r.PathValue("id"))
 	}
 	if err != nil {
 		writeServiceError(w, err)
@@ -284,7 +284,7 @@ func (s *Server) handleToggleTask(w http.ResponseWriter, r *http.Request) {
 // handleWaitingGroups is the Waiting view: open waits grouped by who owes
 // them, oldest first.
 func (s *Server) handleWaitingGroups(w http.ResponseWriter, r *http.Request) {
-	groups, err := s.Service.WaitingGroups(r.URL.Query().Get("area"))
+	groups, err := s.svc(r).WaitingGroups(r.URL.Query().Get("area"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -304,7 +304,7 @@ func (s *Server) handleTaskToNote(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	doc, err := s.Service.TaskToNote(body.ID, body.Title, body.Area)
+	doc, err := s.svc(r).TaskToNote(body.ID, body.Title, body.Area)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -315,7 +315,7 @@ func (s *Server) handleTaskToNote(w http.ResponseWriter, r *http.Request) {
 // handleRestoreRecurrence writes the missing next occurrence of a repeating
 // task that was completed outside quire.
 func (s *Server) handleRestoreRecurrence(w http.ResponseWriter, r *http.Request) {
-	task, err := s.Service.RestoreRecurrence(r.PathValue("id"))
+	task, err := s.svc(r).RestoreRecurrence(r.PathValue("id"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -326,7 +326,7 @@ func (s *Server) handleRestoreRecurrence(w http.ResponseWriter, r *http.Request)
 // ---- daily & today ----
 
 func (s *Server) handleGetDaily(w http.ResponseWriter, r *http.Request) {
-	doc, err := s.Service.GetDaily(r.PathValue("date"))
+	doc, err := s.svc(r).GetDaily(r.PathValue("date"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -335,7 +335,7 @@ func (s *Server) handleGetDaily(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnsureDaily(w http.ResponseWriter, r *http.Request) {
-	doc, err := s.Service.EnsureDaily(r.PathValue("date"))
+	doc, err := s.svc(r).EnsureDaily(r.PathValue("date"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -344,7 +344,7 @@ func (s *Server) handleEnsureDaily(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.Service.Calendar(r.URL.Query().Get("month"))
+	payload, err := s.svc(r).Calendar(r.URL.Query().Get("month"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 		return
@@ -358,7 +358,7 @@ func (s *Server) handleCalendar(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetGuidance(w http.ResponseWriter, r *http.Request) {
 	writeData(w, http.StatusOK, service.AgentGuidanceResponse{
 		Path: service.GuidancePath,
-		Text: s.Service.AgentGuidance(),
+		Text: s.svc(r).AgentGuidance(),
 	})
 }
 
@@ -369,18 +369,18 @@ func (s *Server) handleSetGuidance(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	if _, err := s.Service.SetAgentGuidance(body.Text); err != nil {
+	if _, err := s.svc(r).SetAgentGuidance(body.Text); err != nil {
 		writeServiceError(w, err)
 		return
 	}
 	writeData(w, http.StatusOK, service.AgentGuidanceResponse{
 		Path: service.GuidancePath,
-		Text: s.Service.AgentGuidance(),
+		Text: s.svc(r).AgentGuidance(),
 	})
 }
 
 func (s *Server) handleToday(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.Service.TodayIn(r.URL.Query().Get("area"))
+	payload, err := s.svc(r).TodayIn(r.URL.Query().Get("area"))
 	if err != nil {
 		writeServiceError(w, err)
 		return

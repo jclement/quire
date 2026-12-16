@@ -13,7 +13,7 @@ import (
 func (s *Server) handleListDecisions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
-	decisions, err := s.Service.ListDecisions(service.DecisionQuery{
+	decisions, err := s.svc(r).ListDecisions(service.DecisionQuery{
 		Text: q.Get("q"), Entity: q.Get("entity"), Area: q.Get("area"), Limit: limit,
 	})
 	if err != nil {

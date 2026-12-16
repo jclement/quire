@@ -17,7 +17,7 @@ func (s *Server) handleCreateDrawing(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	d, err := s.Service.CreateDrawing(body.Title)
+	d, err := s.svc(r).CreateDrawing(body.Title)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -36,7 +36,7 @@ func (s *Server) handleSaveDrawing(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "VALIDATION_ERROR", "invalid JSON body: expected {scene, svg}")
 		return
 	}
-	d, err := s.Service.SaveDrawing(r.PathValue("path"), body.Scene, []byte(body.SVG))
+	d, err := s.svc(r).SaveDrawing(r.PathValue("path"), body.Scene, []byte(body.SVG))
 	if err != nil {
 		writeServiceError(w, err)
 		return
