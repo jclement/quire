@@ -127,6 +127,57 @@ describe("openDocEventStream", () => {
     expect(stream.resyncs()).toBe(1);
   });
 
+  test("a phone back from a short trip to the background reconnects", () => {
+    const stream = start(60_000);
+    stream.sources[0]!.open();
+    const realNow = Date.now;
+    let state = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => state,
+    });
+    try {
+      state = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      // Ten seconds away: far short of the 45s silence, long enough for
+      // iOS to have dropped the socket.
+      Date.now = () => realNow() + 10_000;
+      state = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+    } finally {
+      Date.now = realNow;
+      // The own property shadowed the prototype's getter; drop it.
+      delete (document as { visibilityState?: unknown }).visibilityState;
+    }
+    expect(stream.sources).toHaveLength(2);
+    stream.sources[1]!.open();
+    expect(stream.resyncs()).toBe(1);
+  });
+
+  test("a glance away and back keeps a healthy stream", () => {
+    const stream = start(60_000);
+    stream.sources[0]!.open();
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(stream.sources).toHaveLength(1);
+  });
+
+  test("a stream that is not open on return is replaced", () => {
+    const stream = start(60_000);
+    stream.sources[0]!.open();
+    stream.sources[0]!.fail(); // the browser is retrying (CONNECTING)
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(stream.sources).toHaveLength(2);
+  });
+
+  test("a page restored from the back/forward cache reconnects", () => {
+    const stream = start(60_000);
+    stream.sources[0]!.open();
+    const restored = new Event("pageshow") as Event & { persisted: boolean };
+    Object.defineProperty(restored, "persisted", { value: true });
+    window.dispatchEvent(restored);
+    expect(stream.sources).toHaveLength(2);
+  });
+
   test("stopping closes the stream and ends the watchdog", async () => {
     const stream = start();
     stream.sources[0]!.open();

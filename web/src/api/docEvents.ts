@@ -12,7 +12,12 @@ import type { DocEvent } from "./types.ts";
 const SILENCE_MS = 45_000;
 const INITIAL_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 30_000;
-/** EventSource.CLOSED, spelled out so nothing here needs the global. */
+/** iOS drops an installed app's sockets within seconds of it going to the
+ *  background, and the EventSource can go on claiming to be open. Away for
+ *  longer than this, the stream is presumed dead on return. */
+const BACKGROUND_MS = 5_000;
+/** EventSource.OPEN and .CLOSED, spelled out so nothing here needs the global. */
+const OPEN = 1;
 const CLOSED = 2;
 
 export interface DocEventStreamOptions {
@@ -20,6 +25,7 @@ export interface DocEventStreamOptions {
   /** Something may have been missed: re-read whatever is on screen. */
   onResync: () => void;
   silenceMs?: number;
+  backgroundMs?: number;
   initialRetryMs?: number;
   maxRetryMs?: number;
   /** Tests substitute a fake; the app uses the browser's EventSource. */
@@ -31,6 +37,7 @@ export function openDocEventStream({
   onEvent,
   onResync,
   silenceMs = SILENCE_MS,
+  backgroundMs = BACKGROUND_MS,
   initialRetryMs = INITIAL_RETRY_MS,
   maxRetryMs = MAX_RETRY_MS,
   createSource = () => new EventSource("/api/v1/events"),
@@ -102,13 +109,33 @@ export function openDocEventStream({
 
   // Timers barely run in a background tab and not at all on a sleeping
   // machine, so the watchdog can be hours late. Coming back to the tab is
-  // the moment it matters; check then instead of waiting for it.
+  // the moment it matters; check then instead of waiting for it. A phone is
+  // stricter still: a few seconds in the background and the socket is gone,
+  // so any real absence, or a stream not actually open, reconnects at once.
+  let hiddenAt: number | null = null;
   const onWake = () => {
-    if (document.visibilityState === "hidden") return;
-    if (Date.now() - lastHeard >= silenceMs) onSilence();
+    if (document.visibilityState === "hidden") {
+      hiddenAt ??= Date.now();
+      return;
+    }
+    const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+    hiddenAt = null;
+    if (
+      away >= backgroundMs ||
+      source?.readyState !== OPEN ||
+      Date.now() - lastHeard >= silenceMs
+    ) {
+      onSilence();
+    }
+  };
+  // Restored from the back/forward cache (or an iOS app relaunched from
+  // its snapshot): the old connection did not survive the freeze.
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) onSilence();
   };
   document.addEventListener("visibilitychange", onWake);
   window.addEventListener("online", onWake);
+  window.addEventListener("pageshow", onPageShow);
 
   connect();
   return () => {
@@ -117,6 +144,7 @@ export function openDocEventStream({
     clearTimeout(watchdog);
     document.removeEventListener("visibilitychange", onWake);
     window.removeEventListener("online", onWake);
+    window.removeEventListener("pageshow", onPageShow);
     source?.close();
   };
 }

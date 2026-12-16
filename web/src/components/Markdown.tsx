@@ -276,23 +276,27 @@ function Checkbox(props: ComponentProps<"input"> & ExtraProps) {
     : task && onToggleTask
       ? () => onToggleTask(task)
       : undefined;
+  // The label's invisible ::before is a 44px touch target centred on the
+  // 14px box, on coarse pointers only; it overhangs without moving the text.
   return (
-    <input
-      type="checkbox"
-      checked={props.checked ?? false}
-      disabled={!interactive}
-      onChange={onChange}
-      aria-label={
-        task
-          ? `Toggle task: ${task.text}`
-          : byLine
-            ? `Toggle task on line ${line}`
-            : "Task checkbox (not indexed)"
-      }
-      className={`mr-1.5 size-3.5 translate-y-0.5 rounded-sm accent-(--accent) ${
-        interactive ? "cursor-pointer" : ""
-      }`}
-    />
+    <label className="relative [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:-inset-[15px] [@media(pointer:coarse)]:before:content-['']">
+      <input
+        type="checkbox"
+        checked={props.checked ?? false}
+        disabled={!interactive}
+        onChange={onChange}
+        aria-label={
+          task
+            ? `Toggle task: ${task.text}`
+            : byLine
+              ? `Toggle task on line ${line}`
+              : "Task checkbox (not indexed)"
+        }
+        className={`mr-1.5 size-3.5 translate-y-0.5 rounded-sm accent-(--accent) ${
+          interactive ? "cursor-pointer" : ""
+        }`}
+      />
+    </label>
   );
 }
 
@@ -364,7 +368,8 @@ function Pre(props: ComponentProps<"pre"> & ExtraProps) {
         type="button"
         onClick={copy}
         aria-label="Copy code"
-        className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded border border-border bg-raised text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:text-heading focus-visible:opacity-100"
+        // No hover on a touch screen to reveal it, so there it is always shown.
+        className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded border border-border bg-raised text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:text-heading focus-visible:opacity-100 [@media(hover:none)]:size-9 [@media(hover:none)]:opacity-100"
       >
         {copied ? (
           <Check className="size-3.5 text-ok" aria-hidden="true" />
@@ -518,29 +523,38 @@ function DrawingImg({
 // ---- Tables ----
 
 /**
- * A rendered table with an "Edit table" button in its corner when the host
- * offers editing. Only tables findTables can locate get the button: one
- * nested in a blockquote or list renders fine but has no clean source range
- * to write back into.
+ * A rendered table, scrolling sideways inside its own box when it is wider
+ * than the column (a phone, or Split mode beside the editor) rather than
+ * pushing the page wider. With editing on, an "Edit table" button: floated
+ * over the top-right corner where there is hover to reveal it, and on a
+ * touch screen a slim row of its own above the table, where it is always
+ * shown and would otherwise sit over the header cells. Only tables
+ * findTables can locate get the button: one nested in a blockquote or list
+ * renders fine but has no clean source range to write back into.
  */
 function Table(props: ComponentProps<"table"> & ExtraProps) {
   const { node, ...rest } = props;
   const { onEditTable, tableIndexByLine } = useContext(MarkdownContext);
   const line = node?.position?.start.line;
   const index = line === undefined ? undefined : tableIndexByLine.get(line);
-  if (!onEditTable || index === undefined) return <table {...rest} />;
+  const scroller = (
+    <div className="overflow-x-auto">
+      <table {...rest} />
+    </div>
+  );
+  if (!onEditTable || index === undefined) return scroller;
   return (
-    <div className="group relative">
+    <div className="group relative [@media(hover:none)]:flex [@media(hover:none)]:flex-col">
       <button
         type="button"
         onClick={() => onEditTable(index)}
-        className="absolute -top-2.5 right-0 flex h-6 items-center gap-1 rounded border border-border bg-raised px-1.5 text-[11px] text-muted opacity-0 shadow-sm transition-opacity group-hover:opacity-100 hover:text-heading focus-visible:opacity-100 print:hidden [@media(hover:none)]:opacity-100"
+        className="absolute -top-2.5 right-0 z-10 flex h-6 items-center gap-1 rounded border border-border bg-raised px-1.5 text-[11px] text-muted opacity-0 shadow-sm transition-opacity group-hover:opacity-100 hover:text-heading focus-visible:opacity-100 print:hidden [@media(hover:none)]:static [@media(hover:none)]:h-8 [@media(hover:none)]:self-end [@media(hover:none)]:opacity-100"
         aria-label="Edit table"
       >
         <Table2 className="size-3.5" aria-hidden="true" />
         Edit table
       </button>
-      <table {...rest} />
+      {scroller}
     </div>
   );
 }

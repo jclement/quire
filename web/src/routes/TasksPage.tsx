@@ -130,10 +130,11 @@ function upcomingGroups(tasks: Task[], someday: Task[]): TaskGroup[] {
   ];
 }
 
-/** One line under the Inbox heading: the keys that empty it. */
+/** One line under the Inbox heading: the keys that empty it. Not on a
+ *  phone, which has no j/k: there a tapped row shows its actions. */
 function TriageHint() {
   return (
-    <p className="-mt-1 text-xs text-muted">
+    <p className="-mt-1 hidden text-xs text-muted md:block">
       Select with j/k, then <Key>t</Key> today · <Key>m</Key> tomorrow ·{" "}
       <Key>w</Key> next week · <Key>d</Key> date · <Key>f</Key> defer ·{" "}
       <Key>p</Key> waiting · <Key>s</Key> someday · <Key>n</Key> note ·{" "}

@@ -15,7 +15,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
-import { api, errorMessage } from "../api/client.ts";
+import { api, errorMessage, isAuthDisabled } from "../api/client.ts";
 import {
   queryKeys,
   useHealth,
@@ -68,7 +68,8 @@ export function SettingsPage() {
         <SettingsIcon className="size-4 text-muted" aria-hidden="true" />
         <h1 className="text-lg font-semibold text-heading">Settings</h1>
       </header>
-      {authStatus.isError ? (
+      {/* Only a 404 means auth is off; a failed check (offline) is not. */}
+      {authStatus.isError && isAuthDisabled(authStatus.error) ? (
         <EmptyState
           icon={Fingerprint}
           title="Authentication is not enabled on this server"

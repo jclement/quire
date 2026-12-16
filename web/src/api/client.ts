@@ -58,6 +58,13 @@ export function isConflictError(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "CONFLICT";
 }
 
+/** True when GET /auth/status failed because the server runs without auth
+ *  (every /auth/* route 404s in mode "none"); any other failure — offline,
+ *  a timeout, the server down — is not an answer about auth at all. */
+export function isAuthDisabled(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
 /** User-facing message for a failed call; rate limits get a retry-later note. */
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 429) {
@@ -67,11 +74,42 @@ export function errorMessage(error: unknown): string {
   return "Something went wrong.";
 }
 
+/** How long a call may take before it is given up on. A phone on a weak
+ *  signal can hold a socket open forever with nothing arriving, which left
+ *  saves and captures spinning (and an in-flight save blocking the next). */
+export const REQUEST_TIMEOUT_MS = 30_000;
+/** Uploads (photos from a phone's camera, over cellular) get longer. */
+export const UPLOAD_TIMEOUT_MS = 120_000;
+
+/** The time limit for one call: longer when it carries a file. */
+export function timeoutFor(init?: RequestInit): number {
+  return init?.body instanceof FormData
+    ? UPLOAD_TIMEOUT_MS
+    : REQUEST_TIMEOUT_MS;
+}
+
+/** The caller's own abort signal, if any, joined with the time limit. */
+function signalFor(init?: RequestInit): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutFor(init));
+  return init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(path, init);
-  } catch {
+    response = await fetch(path, { ...init, signal: signalFor(init) });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "TimeoutError") {
+      throw new ApiError(
+        "TIMEOUT",
+        "The quire server took too long to answer — check the connection and try again.",
+        0,
+      );
+    }
+    // A caller's own abort is theirs to handle, not a server problem.
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
     // Backend down (dev without the Go server) surfaces as a typed error too.
     throw new ApiError("UNREACHABLE", "The quire server is not reachable.", 0);
   }

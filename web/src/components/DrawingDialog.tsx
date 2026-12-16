@@ -156,7 +156,9 @@ export function DrawingDialog() {
       role="dialog"
       aria-modal="true"
       aria-label="Drawing"
-      className="fixed inset-0 z-50 flex flex-col bg-surface print:hidden"
+      // Full screen, so it keeps its own controls clear of the status bar
+      // and Dynamic Island, the home indicator, and a landscape notch.
+      className="fixed inset-0 z-50 flex flex-col bg-surface pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] print:hidden"
       // Excalidraw's own shortcuts (Escape deselects, `r` is rectangle…) must
       // not reach the app's global keys or the page's Escape stack.
       onKeyDown={(event) => event.stopPropagation()}

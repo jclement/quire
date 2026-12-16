@@ -19,7 +19,7 @@ import {
   DndContext,
   DragOverlay,
   KeyboardSensor,
-  PointerSensor,
+  MouseSensor,
   TouchSensor,
   useDroppable,
   useSensor,
@@ -133,7 +133,10 @@ export function ProjectBoard({ docs }: { docs: DocMeta[] }) {
   const live = dragColumns ?? columns;
 
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    // Mouse, not Pointer: iOS reports a finger as a pointer too, so a
+    // PointerSensor picked a card up 5px into any swipe and the board could
+    // not be scrolled. With MouseSensor, touch goes to TouchSensor alone.
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
     // A finger has to rest on a card before it lifts, or the board could
     // never be scrolled by touch.
     useSensor(TouchSensor, {
@@ -290,7 +293,9 @@ export function ProjectBoard({ docs }: { docs: DocMeta[] }) {
         data-wide
         role="region"
         aria-label="Projects board"
-        className="-mx-4 flex min-h-[calc(100dvh-13rem)] snap-x scroll-px-4 gap-2 overflow-x-auto px-4 pb-2 md:mx-0 md:min-h-[calc(100dvh-8rem)] md:px-0"
+        // Snapping off mid-drag, so the column under a carried card holds
+        // still instead of snapping away as the card nears the edge.
+        className={`-mx-4 flex min-h-[calc(100dvh-13rem)] ${activePath === null ? "snap-x" : ""} scroll-px-4 gap-2 overflow-x-auto px-4 pb-2 md:mx-0 md:min-h-[calc(100dvh-8rem)] md:px-0`}
         onClickCapture={(event) => {
           if (justDragged.current) {
             event.preventDefault();

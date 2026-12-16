@@ -31,7 +31,9 @@
       content="#1e1f24"
     />
     <!-- Set the theme class before first paint so a dark-mode user never sees a
-         white flash. Mirrors the logic in src/lib/theme.ts; keep them in sync. -->
+         white flash, and point the status bar (theme-color) and native widgets
+         (color-scheme) at a manual choice. Mirrors the logic in
+         src/lib/theme.ts; keep them in sync. -->
     <script>
       (function () {
         var stored = localStorage.getItem("quire-theme");
@@ -40,6 +42,11 @@
           (stored !== "light" &&
             window.matchMedia("(prefers-color-scheme: dark)").matches);
         if (dark) document.documentElement.classList.add("dark");
+        if (stored !== "light" && stored !== "dark") return;
+        var color = stored === "dark" ? "#1e1f24" : "#ffffff";
+        var metas = document.querySelectorAll('meta[name="theme-color"]');
+        for (var i = 0; i < metas.length; i++) metas[i].content = color;
+        document.querySelector('meta[name="color-scheme"]').content = stored;
       })();
     </script>
   </head>
