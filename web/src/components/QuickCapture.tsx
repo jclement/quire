@@ -1,11 +1,11 @@
 // Quick capture (`c` key / mobile FAB): one autofocused text input that POSTs a
-// task into today's daily note, plus an optional photo (camera on mobile) —
-// with a file attached it goes through POST /capture and the text becomes
-// optional. Enter saves and closes; Shift+Enter saves and stays. Due chips
-// (Today / Tomorrow / Weekend) are the only other interaction. The content
-// mounts fresh per open, so no reset bookkeeping.
+// task into today's daily note, plus an optional photo (camera or library on
+// mobile) — with a file attached the text becomes optional. Enter or the Save
+// button saves and closes; Shift+Enter saves and stays. Due chips (Today /
+// Tomorrow / Weekend) are the only other interaction. The content mounts
+// fresh per open, so no reset bookkeeping.
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, ImagePlus, X, Zap } from "lucide-react";
+import { Check, ImagePlus, Loader2, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "../api/client.ts";
 import type { Document, Task } from "../api/types.ts";
@@ -35,11 +35,45 @@ export function QuickCapture() {
   );
 }
 
-interface CaptureInput {
+export interface CaptureInput {
   text: string;
   kind: "task" | "note";
   due?: string;
   file: File | null;
+}
+
+/** The slice of the API client a capture uses; a seam for tests. */
+export type CaptureClient = Pick<
+  typeof api,
+  "captureNote" | "capture" | "createTask" | "uploadAttachment"
+>;
+
+/**
+ * Files one capture. A task with a photo goes through /capture, which files
+ * the photo and mints the task; plain text stays on the cheaper /tasks path.
+ * A note is prose in the day, never a task: with a photo, the photo is
+ * uploaded first and its embed follows the words on the same line. (It used
+ * to fall through to /capture and turn the thought into a checkbox.)
+ */
+export async function sendCapture(
+  input: CaptureInput,
+  client: CaptureClient = api,
+): Promise<Document | Task> {
+  if (input.kind === "note") {
+    if (!input.file) return client.captureNote(input.text);
+    const upload = await client.uploadAttachment(input.file);
+    return client.captureNote(
+      input.text ? `${input.text} ${upload.markdown}` : upload.markdown,
+    );
+  }
+  if (input.file) {
+    return client.capture({
+      file: input.file,
+      ...(input.text ? { text: input.text } : {}),
+      ...(input.due ? { due: input.due } : {}),
+    });
+  }
+  return client.createTask(input.text, input.due);
 }
 
 function CaptureContent({ close }: { close: () => void }) {
@@ -55,22 +89,7 @@ function CaptureContent({ close }: { close: () => void }) {
 
   const save = useMutation<Document | Task, Error, CaptureInput>({
     meta: { inlineError: true },
-    // A photo goes through /capture (which files it + mints the task); plain
-    // text stays on the cheaper /tasks path.
-    mutationFn: (input: CaptureInput) => {
-      // A thought is not an action: prose goes into the day as prose, and
-      // never turns up in the task inbox pretending to be something to do.
-      if (input.kind === "note" && !input.file) {
-        return api.captureNote(input.text);
-      }
-      return input.file
-        ? api.capture({
-            file: input.file,
-            ...(input.text ? { text: input.text } : {}),
-            ...(input.due ? { due: input.due } : {}),
-          })
-        : api.createTask(input.text, input.due);
-    },
+    mutationFn: (input: CaptureInput) => sendCapture(input),
     onSuccess: () => invalidateTaskCaches(queryClient),
   });
 
@@ -78,7 +97,8 @@ function CaptureContent({ close }: { close: () => void }) {
     const trimmed = text.trim();
     // With a photo attached the text is optional; without one it's the task.
     if ((!trimmed && !file) || save.isPending) return;
-    const due = exact || (chip ? chipDate(chip) : "");
+    // A note has no due date, even if a chip was picked before switching.
+    const due = kind === "task" ? exact || (chip ? chipDate(chip) : "") : "";
     save.mutate(
       { text: trimmed, kind, ...(due ? { due } : {}), file },
       {
@@ -99,8 +119,16 @@ function CaptureContent({ close }: { close: () => void }) {
     );
   };
 
+  const canSave = (text.trim() !== "" || file !== null) && !save.isPending;
+  // A real form with a visible Save button: on a phone, attaching a photo or
+  // tapping a chip closes the keyboard, and with it the only Enter key.
   return (
-    <>
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit(false);
+      }}
+    >
       <div className="flex items-center gap-2 border-b border-border px-3 focus-within:border-accent">
         <Zap className="size-4 shrink-0 text-accent" aria-hidden="true" />
         <input
@@ -108,12 +136,14 @@ function CaptureContent({ close }: { close: () => void }) {
           autoFocus
           value={text}
           onChange={(event) => setText(event.target.value)}
+          // Plain Enter submits the form; Shift+Enter saves and stays.
           onKeyDown={(event) => {
-            if (event.key === "Enter") {
+            if (event.key === "Enter" && event.shiftKey) {
               event.preventDefault();
-              submit(event.shiftKey);
+              submit(true);
             }
           }}
+          enterKeyHint="done"
           placeholder={
             file
               ? "Add a note (optional)…"
@@ -123,7 +153,8 @@ function CaptureContent({ close }: { close: () => void }) {
           }
           aria-label="New task text"
           {...noAutofill("capture")}
-          className="field-bare h-12 w-full bg-transparent text-sm text-heading outline-none placeholder:text-muted"
+          // 16px on a phone: iOS zooms the page into any smaller field.
+          className="field-bare h-12 w-full bg-transparent text-base text-heading outline-none placeholder:text-muted md:text-sm"
         />
         {justSaved ? (
           <Check className="size-4 shrink-0 text-ok" aria-hidden="true" />
@@ -132,15 +163,16 @@ function CaptureContent({ close }: { close: () => void }) {
           type="button"
           onClick={() => fileRef.current?.click()}
           aria-label="Attach a photo"
-          className="flex size-8 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-heading"
+          className="flex size-11 shrink-0 md:size-8 items-center justify-center rounded text-muted hover:bg-hover hover:text-heading"
         >
           <ImagePlus className="size-4" aria-hidden="true" />
         </button>
         <input
           ref={fileRef}
           type="file"
+          // No capture attribute: it sends iOS straight to the camera, and a
+          // screenshot or a photo already taken could not be attached.
           accept="image/*"
-          capture="environment"
           className="hidden"
           aria-hidden="true"
           tabIndex={-1}
@@ -157,7 +189,7 @@ function CaptureContent({ close }: { close: () => void }) {
         <div
           role="group"
           aria-label="Capture as"
-          className="flex h-7 items-center rounded border border-border"
+          className="flex h-11 items-center rounded border border-border md:h-7"
         >
           {(["task", "note"] as const).map((option) => (
             <button
@@ -185,7 +217,7 @@ function CaptureContent({ close }: { close: () => void }) {
                   setChip(chip === option ? null : option);
                   setExact("");
                 }}
-                className={`h-7 rounded-full border px-2.5 text-xs capitalize ${
+                className={`h-11 rounded-full border px-3 text-xs capitalize md:h-7 md:px-2.5 ${
                   chip === option && !exact
                     ? "border-accent bg-selected text-heading"
                     : "border-border text-muted hover:bg-hover hover:text-body"
@@ -203,7 +235,7 @@ function CaptureContent({ close }: { close: () => void }) {
                 setChip(null);
               }}
               aria-label="Due date"
-              className={`field-bare h-7 rounded border bg-transparent px-1.5 text-xs outline-none ${
+              className={`field-bare h-11 rounded border bg-transparent px-1.5 text-base outline-none md:h-7 md:text-xs ${
                 exact
                   ? "border-accent text-heading"
                   : "border-border text-muted"
@@ -214,13 +246,26 @@ function CaptureContent({ close }: { close: () => void }) {
         <span className="ml-auto hidden font-mono text-[10px] text-muted md:block">
           ↵ save · ⇧↵ save + another
         </span>
+        <button
+          type="submit"
+          disabled={!canSave}
+          className="ml-auto flex h-11 items-center gap-1.5 rounded bg-accent px-4 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 md:ml-0 md:h-7 md:px-3 md:text-xs"
+        >
+          {save.isPending ? (
+            <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+          ) : null}
+          {save.isPending && file ? "Uploading…" : "Save"}
+        </button>
       </div>
       {save.isError ? (
-        <p className="border-t border-border px-3 py-2 text-xs text-danger">
+        <p
+          role="alert"
+          className="border-t border-border px-3 py-2 text-xs text-danger"
+        >
           Couldn't save — {errorMessage(save.error)}
         </p>
       ) : null}
-    </>
+    </form>
   );
 }
 
@@ -240,7 +285,7 @@ function PhotoChip({ file, onRemove }: { file: File; onRemove: () => void }) {
         type="button"
         onClick={onRemove}
         aria-label="Remove photo"
-        className="ml-auto flex size-6 shrink-0 items-center justify-center rounded text-muted hover:bg-hover hover:text-heading"
+        className="ml-auto flex size-11 shrink-0 md:size-6 items-center justify-center rounded text-muted hover:bg-hover hover:text-heading"
       >
         <X className="size-3.5" aria-hidden="true" />
       </button>
