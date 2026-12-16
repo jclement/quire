@@ -20,6 +20,9 @@ import type { DocType } from "../api/types.ts";
 
 export interface ListNavHandlers {
   move: (delta: number) => void;
+  /** True while one of the list's rows has focus: the list is in use, so
+   * the arrow keys move it instead of scrolling the page. */
+  isActive: () => boolean;
   open: () => void;
   toggle?: () => void;
   /** `s`: open the snooze popover for the selected task. */
