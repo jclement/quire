@@ -2,7 +2,7 @@
 // is a note with a photo: it used to fall through to /capture, which mints a
 // task, so a thought with a picture turned up in the inbox as a to-do.
 import { describe, expect, test } from "bun:test";
-import { sendCapture, type CaptureClient } from "./QuickCapture.tsx";
+import { sendCapture, type CaptureClient } from "./capture.ts";
 
 /** A fake client that records which endpoint was called, and with what. */
 function recordingClient() {

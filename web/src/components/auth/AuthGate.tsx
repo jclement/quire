@@ -10,17 +10,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { WifiOff } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
-import { api, ApiError } from "../../api/client.ts";
+import { api, isAuthDisabled } from "../../api/client.ts";
 import { LoginScreen, WelcomeScreen } from "./AuthScreens.tsx";
 
 export const AUTH_STATUS_KEY = ["auth", "status"] as const;
-
-/** True when GET /auth/status failed because the server runs without auth
- *  (every /auth/* route 404s in mode "none"); any other failure is not an
- *  answer about auth at all. */
-export function isAuthDisabled(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404;
-}
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();

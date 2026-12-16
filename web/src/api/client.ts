@@ -58,6 +58,13 @@ export function isConflictError(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === "CONFLICT";
 }
 
+/** True when GET /auth/status failed because the server runs without auth
+ *  (every /auth/* route 404s in mode "none"); any other failure — offline,
+ *  a timeout, the server down — is not an answer about auth at all. */
+export function isAuthDisabled(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
 /** User-facing message for a failed call; rate limits get a retry-later note. */
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 429) {

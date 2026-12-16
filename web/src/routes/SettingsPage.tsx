@@ -15,7 +15,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
-import { api, errorMessage } from "../api/client.ts";
+import { api, errorMessage, isAuthDisabled } from "../api/client.ts";
 import {
   queryKeys,
   useHealth,
@@ -24,10 +24,7 @@ import {
   useTimezone,
   useVisionEnabled,
 } from "../api/queries.ts";
-import {
-  AUTH_STATUS_KEY,
-  isAuthDisabled,
-} from "../components/auth/AuthGate.tsx";
+import { AUTH_STATUS_KEY } from "../components/auth/AuthGate.tsx";
 import { RegisterPanel } from "../components/auth/AuthScreens.tsx";
 import { formatRelativeTime } from "../lib/dates.ts";
 import { docHref } from "../lib/docs.ts";

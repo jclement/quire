@@ -7,8 +7,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, ImagePlus, Loader2, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, errorMessage } from "../api/client.ts";
+import { errorMessage } from "../api/client.ts";
 import type { Document, Task } from "../api/types.ts";
+import { sendCapture, type CaptureInput } from "../lib/capture.ts";
 import { invalidateTaskCaches } from "../api/queries.ts";
 import { addDaysISO, nextSaturdayISO, todayISO } from "../lib/dates.ts";
 import { noAutofill } from "../lib/noAutofill.ts";
@@ -33,47 +34,6 @@ export function QuickCapture() {
       <CaptureContent close={close} />
     </Modal>
   );
-}
-
-export interface CaptureInput {
-  text: string;
-  kind: "task" | "note";
-  due?: string;
-  file: File | null;
-}
-
-/** The slice of the API client a capture uses; a seam for tests. */
-export type CaptureClient = Pick<
-  typeof api,
-  "captureNote" | "capture" | "createTask" | "uploadAttachment"
->;
-
-/**
- * Files one capture. A task with a photo goes through /capture, which files
- * the photo and mints the task; plain text stays on the cheaper /tasks path.
- * A note is prose in the day, never a task: with a photo, the photo is
- * uploaded first and its embed follows the words on the same line. (It used
- * to fall through to /capture and turn the thought into a checkbox.)
- */
-export async function sendCapture(
-  input: CaptureInput,
-  client: CaptureClient = api,
-): Promise<Document | Task> {
-  if (input.kind === "note") {
-    if (!input.file) return client.captureNote(input.text);
-    const upload = await client.uploadAttachment(input.file);
-    return client.captureNote(
-      input.text ? `${input.text} ${upload.markdown}` : upload.markdown,
-    );
-  }
-  if (input.file) {
-    return client.capture({
-      file: input.file,
-      ...(input.text ? { text: input.text } : {}),
-      ...(input.due ? { due: input.due } : {}),
-    });
-  }
-  return client.createTask(input.text, input.due);
 }
 
 function CaptureContent({ close }: { close: () => void }) {
