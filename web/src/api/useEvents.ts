@@ -25,10 +25,12 @@ function invalidateForDocEvents(
   void queryClient.invalidateQueries({ queryKey: ["tasks"] });
   void queryClient.invalidateQueries({ queryKey: queryKeys.today });
   void queryClient.invalidateQueries({ queryKey: ["calendar"] });
-  // The journal, the tag list, the decision log and the unwritten names are
+  // The journal, the weekly review, the tag list, the decision log and the
+  // unwritten names are
   // derived from every document, so a change to any of them can change each. Missing these left the journal
   // stale after an external edit — caught by its own E2E test.
   void queryClient.invalidateQueries({ queryKey: ["journal"] });
+  void queryClient.invalidateQueries({ queryKey: ["weekly"] });
   void queryClient.invalidateQueries({ queryKey: ["tags"] });
   void queryClient.invalidateQueries({ queryKey: ["decisions"] });
   void queryClient.invalidateQueries({ queryKey: ["unwritten"] });

@@ -253,11 +253,15 @@ export function useDecisions(params: DecisionParams, enabled = true) {
   });
 }
 
-/** Invalidates every cache a task state change can affect. */
+/** Invalidates every cache a task state change can affect. The weekly
+ * review and the journal render tasks too; leaving them out left a task
+ * ticked on either page showing unticked. */
 export function invalidateTaskCaches(queryClient: QueryClient): void {
   void queryClient.invalidateQueries({ queryKey: ["tasks"] });
   void queryClient.invalidateQueries({ queryKey: queryKeys.today });
   void queryClient.invalidateQueries({ queryKey: ["document"] });
+  void queryClient.invalidateQueries({ queryKey: ["weekly"] });
+  void queryClient.invalidateQueries({ queryKey: ["journal"] });
 }
 
 /**
