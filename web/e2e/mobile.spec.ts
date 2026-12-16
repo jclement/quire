@@ -212,3 +212,24 @@ test("editing a long note keeps Done and the toolbar on screen", async ({
   await done.tap();
   await expect(toolbar).toHaveCount(0);
 });
+
+test("a checkbox in a rendered note has a thumb-sized target", async ({
+  page,
+}) => {
+  const res = await page.request.post("/api/v1/documents", {
+    data: {
+      type: "note",
+      title: "Phone Checkbox",
+      markdown: "# Phone Checkbox\n\n- [ ] phone-checkbox renew the passport\n",
+    },
+  });
+  const path = (await res.json()).data.path as string;
+  await page.goto(`/doc/${path}`);
+  const checkbox = page.getByRole("checkbox", { name: /phone-checkbox/ });
+  await expect(checkbox).toBeVisible();
+  const hit = await checkbox.evaluate((input) => {
+    const before = getComputedStyle(input.parentElement!, "::before");
+    return { width: before.width, height: before.height };
+  });
+  expect(hit).toEqual({ width: "44px", height: "44px" });
+});

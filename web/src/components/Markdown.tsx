@@ -276,7 +276,10 @@ function Checkbox(props: ComponentProps<"input"> & ExtraProps) {
     : task && onToggleTask
       ? () => onToggleTask(task)
       : undefined;
+  // The label's invisible ::before is a 44px touch target centred on the
+  // 14px box, on coarse pointers only; it overhangs without moving the text.
   return (
+    <label className="relative [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:-inset-[15px] [@media(pointer:coarse)]:before:content-['']">
     <input
       type="checkbox"
       checked={props.checked ?? false}
@@ -293,6 +296,7 @@ function Checkbox(props: ComponentProps<"input"> & ExtraProps) {
         interactive ? "cursor-pointer" : ""
       }`}
     />
+    </label>
   );
 }
 
