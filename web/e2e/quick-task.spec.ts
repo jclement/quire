@@ -1,9 +1,11 @@
 // "+ text [when]" in the command palette adds a task to today's daily
 // note without leaving the page; a trailing date word sets the due date.
 import { expect, test } from "@playwright/test";
+import { appReady } from "./ready.ts";
 
 test("+ in the palette adds a task to today's note", async ({ page }) => {
   await page.goto("/browse/note");
+  await appReady(page);
   await page.keyboard.press("ControlOrMeta+k");
   const input = page.getByLabel("Command palette input");
   await input.fill("+ call the plumber tomorrow");

@@ -2,6 +2,7 @@
 // command palette, the calendar, and Mermaid rendering. quire's pitch is
 // "fast, keyboard-first"; none of that was covered by a test.
 import { expect, test } from "@playwright/test";
+import { appReady } from "./ready.ts";
 
 test.describe.configure({ mode: "serial" });
 
@@ -15,6 +16,7 @@ test("the command palette finds and opens a document", async ({ page }) => {
   });
 
   await page.goto("/");
+  await appReady(page);
   await page.keyboard.press("ControlOrMeta+k");
 
   const input = page.getByLabel("Command palette input");
@@ -33,6 +35,7 @@ test("the command palette finds and opens a document", async ({ page }) => {
 
 test("the palette exposes commands behind >", async ({ page }) => {
   await page.goto("/");
+  await appReady(page);
   await page.keyboard.press("ControlOrMeta+k");
   await page.getByLabel("Command palette input").fill(">");
   await expect(page.getByRole("listbox").getByRole("option").first()).toBeVisible();
@@ -40,6 +43,7 @@ test("the palette exposes commands behind >", async ({ page }) => {
 
 test("Escape closes the palette without navigating", async ({ page }) => {
   await page.goto("/calendar");
+  await appReady(page);
   await page.keyboard.press("ControlOrMeta+k");
   await expect(page.getByLabel("Command palette input")).toBeVisible();
   await page.keyboard.press("Escape");

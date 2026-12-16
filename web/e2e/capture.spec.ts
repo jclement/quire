@@ -2,6 +2,7 @@
 // Captured section rather than at the end of whatever the file has become,
 // and an exact due date without a second visit.
 import { expect, test, type Page } from "@playwright/test";
+import { appReady } from "./ready.ts";
 
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -30,6 +31,7 @@ async function shapeTodaysNote(page: Page) {
 test("a thought is captured as prose, not as a checkbox", async ({ page }) => {
   await shapeTodaysNote(page);
   await page.goto("/");
+  await appReady(page);
   await page.keyboard.press("c");
   const input = page.getByRole("textbox").first();
   await expect(input).toBeVisible();
@@ -61,6 +63,7 @@ test("a thought is captured as prose, not as a checkbox", async ({ page }) => {
 test("a task can take an exact date without leaving the sheet", async ({ page }) => {
   await shapeTodaysNote(page);
   await page.goto("/");
+  await appReady(page);
   await page.keyboard.press("c");
   const input = page.getByRole("textbox").first();
   await input.fill("signed permission slip");

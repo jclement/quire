@@ -23,10 +23,32 @@ const column = (page: Page, label: string) =>
   page.getByRole("region", { name: "Projects board" }).getByRole("region", { name: label, exact: true });
 const card = (scope: Locator, title: string) => scope.getByRole("link", { name: title });
 
+/**
+ * Where a card is once it has stopped moving. After a drop the board is
+ * still in motion for a moment: the dropped card animates into its slot and
+ * the optimistic update and the refetch re-render the column. A box read in
+ * that window is where the card was, so the next drag's mouse-down landed
+ * beside it and no drag started (the board test failed about half the time,
+ * on main before any of this, whenever the second drag began ~40ms after the
+ * first drop). Two reads a frame apart that agree mean it has settled.
+ */
+async function settledBox(page: Page, card: Locator) {
+  let last = await card.boundingBox();
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(50);
+    const now = await card.boundingBox();
+    if (last && now && now.x === last.x && now.y === last.y && now.height === last.height) {
+      return now;
+    }
+    last = now;
+  }
+  throw new Error("the card never stopped moving");
+}
+
 /** A mouse drag in steps, the way dnd-kit's pointer sensor needs to see it. */
 async function drag(page: Page, from: Locator, to: Locator, below = false) {
-  const a = (await from.boundingBox())!;
-  const b = (await to.boundingBox())!;
+  const a = await settledBox(page, from);
+  const b = await settledBox(page, to);
   await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
   await page.mouse.down();
   await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 8, { steps: 4 });
