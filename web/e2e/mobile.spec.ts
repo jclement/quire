@@ -233,3 +233,41 @@ test("a checkbox in a rendered note has a thumb-sized target", async ({
   });
   expect(hit).toEqual({ width: "44px", height: "44px" });
 });
+
+test("a quick swipe across the projects board scrolls it, not a card", async ({
+  page,
+}) => {
+  const res = await page.request.post("/api/v1/documents", {
+    data: {
+      type: "project",
+      title: "Phone Swipe Project",
+      markdown: "---\nstatus: active\n---\n# Phone Swipe Project\n",
+    },
+  });
+  const path = (await res.json()).data.path as string;
+  await page.goto("/browse/project");
+  await page.getByRole("button", { name: "Board" }).tap();
+  const board = page.getByRole("region", { name: "Projects board" });
+  const card = board.getByRole("link", { name: "Phone Swipe Project" });
+  await expect(card).toBeVisible();
+  const start = await box(page, card);
+
+  // A real touch swipe, through CDP: a finger down on the card and straight
+  // across to the left, with no pause to pick the card up.
+  const cdp = await page.context().newCDPSession(page);
+  const x = start.x + start.width / 2;
+  const y = start.y + start.height / 2;
+  const touch = (type: string, dx: number) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x: x + dx, y }],
+    });
+  await touch("touchStart", 0);
+  for (let dx = -20; dx >= -200; dx -= 20) await touch("touchMove", dx);
+  await touch("touchEnd", -200);
+
+  // No card was lifted, so nothing moved column or changed status.
+  await expect(page.locator("[aria-roledescription='draggable'][aria-pressed='true']")).toHaveCount(0);
+  const doc = await (await page.request.get(`/api/v1/documents/${path}`)).json();
+  expect(doc.data.frontmatter.status).toBe("active");
+});
