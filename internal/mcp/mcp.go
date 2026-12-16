@@ -9,7 +9,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -22,20 +25,113 @@ import (
 	"github.com/jclement/quire/internal/vision"
 )
 
-// Handler returns the Streamable HTTP handler for /mcp. A server is built
-// per session rather than once at startup so that guidance the owner edits
-// in Settings reaches the next client that connects, with no restart.
 // Auditor records what a tool did. Nil disables auditing (tests).
 type Auditor interface {
 	RecordAudit(rec auth.AuditRecord) error
 }
 
-func Handler(svc *service.Service, version string, audit Auditor) http.Handler {
-	return sdk.NewStreamableHTTPHandler(
+// HostPolicy is what the /mcp Host check needs to know about how this
+// instance is reached.
+type HostPolicy struct {
+	// BaseURL is QUIRE_BASE_URL, the name clients use.
+	BaseURL string
+	// TrustedProxies are the peers whose X-Forwarded-Host is believed.
+	TrustedProxies []netip.Prefix
+}
+
+// Handler returns the Streamable HTTP handler for /mcp. A server is built
+// per request rather than once at startup so that guidance the owner edits
+// in Settings reaches the next call, with no restart.
+//
+// The handler is stateless: no Mcp-Session-Id is issued or honoured, and
+// every POST is served by a fresh server built for that request's own
+// principal. quire never talks to the client first (no sampling,
+// elicitation, roots or notifications), so sessions would buy nothing, and
+// they cost three things: idle sessions never expired (the SDK's default
+// timeout is none), a restart 404'd every connected client, and a request
+// presenting another caller's session id ran on the server built for that
+// caller — a read-only token borrowing a write token's tools.
+//
+// The SDK's DNS-rebinding check is replaced by validHost (see there): the
+// SDK's refuses every non-loopback Host on a loopback listener, which is
+// every request a reverse proxy, tunnel or Tailscale Serve forwards.
+func Handler(svc *service.Service, version string, audit Auditor, hosts HostPolicy) http.Handler {
+	inner := sdk.NewStreamableHTTPHandler(
 		func(r *http.Request) *sdk.Server {
 			principal, _ := auth.PrincipalFrom(r)
 			return newServer(svc, version, scopesFor(r), principal, audit)
-		}, nil)
+		}, &sdk.StreamableHTTPOptions{
+			Stateless:                  true,
+			DisableLocalhostProtection: true,
+		})
+	baseHost := hostOf(hosts.BaseURL)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !validHost(r, baseHost, hosts.TrustedProxies) {
+			http.Error(w, fmt.Sprintf("Forbidden: Host %q is not this instance's QUIRE_BASE_URL host", r.Host), http.StatusForbidden)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+}
+
+// hostOf returns rawURL's hostname in lower case, or "" when it has none.
+func hostOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+// validHost is the DNS-rebinding check, applied where rebinding is the
+// threat: a request that arrived on a loopback listener. A hostile page
+// whose name now resolves to 127.0.0.1 reaches that listener with its own
+// name in Host; quire accepts only the QUIRE_BASE_URL host, a loopback
+// name, or — from a trusted proxy — an X-Forwarded-Host naming the base URL
+// host (a tunnel that rewrites Host to its target, as Gatecrash does by
+// default and cloudflared can, still forwards the public name there).
+//
+// A non-loopback listener is not checked: proxies routinely rewrite Host
+// to the target ("quire:8321"), and there authentication is the gate, as
+// it is for every other route.
+func validHost(r *http.Request, baseHost string, trusted []netip.Prefix) bool {
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || local == nil || !isLoopbackAddr(local.String()) {
+		return true
+	}
+	if host := hostname(r.Host); host != "" && (host == baseHost || isLoopbackName(host)) {
+		return true
+	}
+	if forwarded := r.Header.Get("X-Forwarded-Host"); forwarded != "" && auth.FromTrustedProxy(r, trusted) {
+		// The proxy's own value is the last one if several were chained.
+		parts := strings.Split(forwarded, ",")
+		return hostname(strings.TrimSpace(parts[len(parts)-1])) == baseHost
+	}
+	return false
+}
+
+// hostname lower-cases a Host value and strips its port and IPv6 brackets.
+func hostname(hostPort string) string {
+	host := hostPort
+	if h, _, err := net.SplitHostPort(hostPort); err == nil {
+		host = h
+	}
+	return strings.ToLower(strings.Trim(host, "[]"))
+}
+
+// isLoopbackName reports whether host (no port) is localhost or a loopback IP.
+func isLoopbackName(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// isLoopbackAddr reports whether a listener address ("127.0.0.1:8321")
+// is a loopback one.
+func isLoopbackAddr(addr string) bool {
+	return isLoopbackName(hostname(addr))
 }
 
 // scopesFor returns what the caller of r is allowed to do. A request that
@@ -91,7 +187,15 @@ func newServer(svc *service.Service, version string, allows func(string) bool, p
 	}
 	s := sdk.NewServer(&sdk.Implementation{Name: "quire", Version: version},
 		&sdk.ServerOptions{Instructions: instructions})
-	t := &tools{svc: svc, principal: principal, audit: audit}
+	// Tools act through a view that refuses owner-only paths (AGENTS.md)
+	// unless the caller is the owner in person: the guidance is appended to
+	// every agent's instructions, so an agent that could write it could
+	// instruct every agent after it.
+	toolSvc := svc
+	if !principal.IsOwner() {
+		toolSvc = svc.RestrictedToVault()
+	}
+	t := &tools{svc: toolSvc, principal: principal, audit: audit}
 
 	// Tools are registered per request against the caller's scopes, so a
 	// token sees exactly the tools it may use: tools/list is honest, and an
@@ -546,9 +650,29 @@ func (t *tools) createDocument(_ context.Context, _ *sdk.CallToolRequest, in cre
 }
 
 func (t *tools) updateDocument(_ context.Context, _ *sdk.CallToolRequest, in updateDocIn) (*sdk.CallToolResult, service.Document, error) {
+	if err := markdownDocumentPath(in.Path); err != nil {
+		t.record("update_document", in.Path, "refused", err)
+		return nil, service.Document{}, err
+	}
 	doc, err := t.svc.UpdateDocument(in.Path, in.Markdown, in.BaseSHA256)
 	t.record("update_document", in.Path, fmt.Sprintf("%d bytes", len(in.Markdown)), err)
 	return nil, doc, err
+}
+
+// markdownDocumentPath refuses update_document targets that are not
+// markdown documents. With an empty base_sha256 the tool creates the file,
+// so without this an agent could write any name anywhere — an .svg or .html
+// under attachments/ that the files route then serves to the owner's
+// browser. Documents are .md files outside attachments/; create_document is
+// the way to make a new one.
+func markdownDocumentPath(rel string) error {
+	if !strings.HasSuffix(strings.ToLower(rel), ".md") {
+		return fmt.Errorf("%w: update_document only writes markdown documents (.md); %q is not one", service.ErrValidation, rel)
+	}
+	if top, _, _ := strings.Cut(rel, "/"); strings.EqualFold(top, "attachments") {
+		return fmt.Errorf("%w: %q is under attachments/, which holds uploaded files, not documents", service.ErrValidation, rel)
+	}
+	return nil
 }
 
 func (t *tools) appendToDocument(_ context.Context, _ *sdk.CallToolRequest, in appendIn) (*sdk.CallToolResult, service.Document, error) {

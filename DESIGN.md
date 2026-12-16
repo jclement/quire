@@ -109,8 +109,13 @@ Dates are ISO 8601 local time (a personal tool; UTC in frontmatter is hostile to
   (`aliases:` then `  - Fran`) is replaced whole rather than left orphaned.
 - Task toggle touches exactly one line: `[ ]` → `[x]` (plus optional `✅ YYYY-MM-DD`).
 - No app-maintained `updated:` timestamps or other volatile churn. mtime and git know.
-- LF preserved, trailing-newline presence preserved, atomic writes
+- Line endings preserved — LF stays LF and CRLF stays CRLF: frontmatter is split and
+  rejoined in the file's own ending, and task edits put their markers before a line's
+  `\r`. Trailing-newline presence preserved, atomic writes
   (same-dir temp + fsync + rename).
+- Every file operation goes through an `os.Root` on the vault, so neither a `../` in a
+  path nor a symlink pointing outside (from a git pull or an unpacked archive) can
+  read, write or delete anything beyond it. Symlinks within the vault still work.
 - Files quire can't parse (broken YAML, unknown extensions) are indexed best-effort or
   skipped — never "fixed", renamed, or quarantined.
 - Git test: after a week of use, `git diff` on the vault shows only lines the user
@@ -282,7 +287,18 @@ managed with `quire token` on the host.
 ## MCP
 
 Official `modelcontextprotocol/go-sdk`, Streamable HTTP at `/mcp`, authenticated by
-bearer token or an OAuth access token — same middleware, same scopes. Tools are thin
+bearer token or an OAuth access token — same middleware, same scopes. The handler is
+**stateless**: no `Mcp-Session-Id` is issued or honoured and each POST gets a server
+built for its own principal. quire never calls the client (no sampling, elicitation
+or notifications), so sessions bought nothing and cost an unbounded session table, a
+404 for every client after a restart, and a way for one token to run on another's
+session. The SDK's DNS-rebinding check is replaced by quire's own (the SDK's refused
+every request a proxy forwards to a loopback listener). It applies only on a loopback
+listener, where rebinding is the threat: there `Host` must be `QUIRE_BASE_URL`'s host
+or a loopback name, or a trusted proxy (`QUIRE_TRUSTED_PROXIES`) must forward the base
+host in `X-Forwarded-Host`. A non-loopback listener does not check `Host` at all —
+tunnels such as Gatecrash rewrite it to their target (`quire:8321`) — and auth is the
+gate there, as on every other route. Tools are thin
 wrappers over the same service layer as REST, so permissions cannot drift:
 
 `search`, `get_document`, `create_note`, `update_document` (with `base_sha256`
@@ -739,6 +755,15 @@ Google and iCloud all publish one), because that needs no OAuth app, no
 CalDAV client and no provider-specific code — and quire never writes to a
 calendar, so read-only loses nothing. `internal/calendar` owns it.
 
+**Public addresses only.** The server does the fetching, so a feed URL could
+point it at its own loopback services, the cloud metadata endpoint or the LAN.
+The fetch client's dialer refuses loopback, private (RFC 1918, ULA), link-local,
+multicast and unspecified addresses — checked on the address actually dialled,
+after DNS, so a public name resolving inward and every redirect hop are covered —
+and uses no proxy (through one, the check would vet the proxy). Auth mode `none`
+lifts the guard: its listener is loopback-only, so whoever can add a feed is
+already on the machine, and the e2e suite's fake provider lives on loopback.
+
 **Library.** `emersion/go-ical` parses (line folding, escaping, parameters)
 and `teambition/rrule-go` expands recurrence. rrule-go is a port of
 python-dateutil's rrule, the implementation most calendar software is
@@ -815,8 +840,16 @@ The MCP server's `instructions` are composed at session start from built-in
 working rules plus the owner's own guidance, stored as `AGENTS.md` in the
 vault. Vault-as-storage (rather than a settings row) is deliberate and follows
 the product's premise: it is editable in the app *and* in vim, greppable, and
-versioned by the vault's git repo. The server is constructed per MCP session,
-so edited guidance reaches the next client without a restart.
+versioned by the vault's git repo. The server is constructed per request,
+so edited guidance reaches the next call without a restart.
+
+Because every agent is handed it, only the owner in person may change it —
+through any route, not just `PUT /api/v1/agent-guidance`. The service layer
+enforces this once (`internal/service/guard.go`): REST handlers and MCP tools
+acting for a delegated principal get a per-request view of the service whose
+every vault write and delete refuses `AGENTS.md` (case-insensitively, since
+APFS is), so document saves, renames onto or off it, frontmatter edits, task
+toggles and line removals are all covered, and a new route cannot reopen it.
 
 ## Frontend types are generated
 
@@ -845,11 +878,14 @@ auth:
   (32-byte token, HttpOnly, SameSite=Lax, Secure off-localhost, 30-day sliding).
   Bootstrap: first visit registers the first passkey and prints 8 single-use recovery
   codes (argon2id-hashed). Recovery login forces new passkey registration and burns the
-  code. **Claiming is gated**: on a non-loopback listener the first registration
-  requires an 80-bit enrollment code minted at startup and printed to the log,
-  because an unclaimed instance on a reachable address otherwise belongs to
-  whoever loads it first — and `/api/v1/auth/status` advertises that it is
-  unclaimed. Loopback listeners skip the gate; there is no remote to race.
+  code. **Claiming is gated**: the first registration requires an 80-bit
+  enrollment code minted at startup and printed to the log, because an
+  unclaimed instance on a reachable address otherwise belongs to whoever loads
+  it first — and `/api/v1/auth/status` advertises that it is unclaimed. The
+  gate applies on every listener: the usual deployment binds loopback behind
+  a proxy or tunnel, so the listen address says nothing about who can reach
+  it. The code travels in the `X-Quire-Enroll-Code` header (never the URL,
+  which proxies log), and `register/begin` is rate limited on its own budget.
   RP ID binds to `base_url`'s hostname — passkeys registered at one hostname do
   not work at another, so changing how you expose quire means re-registering.
 - `token-only` — headless boxes: bearer tokens only, no browser login.
