@@ -34,6 +34,8 @@ import { useState, type ReactNode } from "react";
 import { todayISO } from "../lib/dates.ts";
 import { DOC_TYPE_INFO } from "../lib/docs.ts";
 import { useUi } from "../keys/UiContext.tsx";
+import { useKeyboardInset } from "../lib/keyboard.ts";
+import { useTypingFocus } from "../lib/typingFocus.ts";
 import { ThemeToggle } from "./ThemeToggle.tsx";
 
 interface NavEntry {
@@ -227,7 +229,10 @@ function NavSections({ onNavigate }: { onNavigate?: () => void }) {
   // every page, never a dialog. Shares the Inbox view's cache.
   const inboxCount = useTasks("inbox").data?.length ?? 0;
   return (
-    <div className="flex h-full flex-col gap-0.5 p-2">
+    // min-h-full, not h-full: the footer still sits at the bottom when the
+    // links are short, but a list taller than the panel grows and scrolls
+    // instead of pushing Settings out of reach.
+    <div className="flex min-h-full flex-col gap-0.5 p-2">
       <AreaSwitcher />
       {PRIMARY_NAV.map((entry) => (
         <NavLink
@@ -270,6 +275,12 @@ function NavSections({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+/** A 44px touch target around a smaller visual button, without moving
+ *  anything: an invisible ::before that overhangs the button by 8px on every
+ *  side (28 + 16). The button must be positioned for it to anchor. */
+const TOUCH_HIT =
+  "relative before:absolute before:-inset-2 before:content-[''] md:before:hidden";
+
 /** "people / sarah-chen.md" etc. from the current pathname. */
 function breadcrumb(pathname: string): string {
   const parts = decodeURIComponent(pathname).split("/").filter(Boolean);
@@ -282,12 +293,12 @@ function Header({ onMenu }: { onMenu: () => void }) {
     select: (state) => state.location.pathname,
   });
   return (
-    <header className="flex h-[calc(2.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-border bg-raised px-3 pt-[env(safe-area-inset-top)] print:hidden">
+    <header className="flex h-[calc(2.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-3 border-b border-border bg-raised px-[max(0.75rem,env(safe-area-inset-left))] pt-[env(safe-area-inset-top)] print:hidden">
       <button
         type="button"
         onClick={onMenu}
         aria-label="Open menu"
-        className="flex size-7 items-center justify-center rounded text-muted hover:bg-hover hover:text-heading md:hidden"
+        className={`flex size-7 items-center justify-center rounded text-muted hover:bg-hover hover:text-heading md:hidden ${TOUCH_HIT}`}
       >
         <Menu className="size-4" aria-hidden="true" />
       </button>
@@ -315,6 +326,9 @@ function MobileDrawer({
   onClose: () => void;
 }) {
   if (!open) return null;
+  // A column whose link list scrolls on its own: on a short phone (or in
+  // landscape) the list is taller than the screen, and without this Settings
+  // sat below the bottom edge with no way to reach it.
   return (
     <div className="fixed inset-0 z-40 md:hidden print:hidden">
       <div
@@ -322,8 +336,8 @@ function MobileDrawer({
         aria-hidden="true"
         onClick={onClose}
       />
-      <div className="absolute inset-y-0 left-0 w-64 border-r border-border bg-raised pt-[env(safe-area-inset-top)]">
-        <div className="flex h-10 items-center justify-between border-b border-border px-3">
+      <div className="absolute inset-y-0 left-0 flex w-64 flex-col border-r border-border bg-raised pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
+        <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
           <span className="font-serif text-base font-semibold italic text-heading">
             quire
           </span>
@@ -331,12 +345,17 @@ function MobileDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close menu"
-            className="flex size-7 items-center justify-center rounded text-muted hover:bg-hover"
+            className={`flex size-7 items-center justify-center rounded text-muted hover:bg-hover ${TOUCH_HIT}`}
           >
             <X className="size-4" aria-hidden="true" />
           </button>
         </div>
-        <NavSections onNavigate={onClose} />
+        <nav
+          aria-label="Menu"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        >
+          <NavSections onNavigate={onClose} />
+        </nav>
       </div>
     </div>
   );
@@ -347,6 +366,14 @@ function MobileDrawer({
 // nothing ends up covering page content.
 function MobileBottomBar() {
   const { setOverlay } = useUi();
+  // While the keyboard is up the bar is in the way: iOS leaves it pinned to
+  // the layout viewport, behind the keyboard, and it jumps over the text as
+  // the page scrolls. Both signals, because focus alone is not a keyboard
+  // (Search autofocuses its field, and iOS raises no keyboard for that) and
+  // a shrunken viewport alone may be something else.
+  const typing = useTypingFocus();
+  const keyboard = useKeyboardInset() > 0;
+  if (typing && keyboard) return null;
   const half = Math.ceil(MOBILE_NAV.length / 2);
   const navItem = (entry: NavEntry) => (
     <Link
@@ -362,7 +389,7 @@ function MobileBottomBar() {
   return (
     <nav
       aria-label="Primary"
-      className="fixed inset-x-0 bottom-0 z-30 flex items-center border-t border-border bg-raised pb-[env(safe-area-inset-bottom)] md:hidden print:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 flex items-center border-t border-border bg-raised px-[env(safe-area-inset-left)] pb-[env(safe-area-inset-bottom)] md:hidden print:hidden"
     >
       {MOBILE_NAV.slice(0, half).map(navItem)}
       <div className="flex h-14 flex-1 items-center justify-center">
@@ -390,11 +417,13 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="flex h-dvh flex-col print:block print:h-auto">
       <Header onMenu={() => setDrawerOpen(true)} />
       <div className="flex min-h-0 flex-1 print:block">
-        <aside className="hidden w-48 shrink-0 border-r border-border bg-raised md:block print:hidden">
+        <aside className="hidden w-48 shrink-0 overflow-y-auto border-r border-border bg-raised md:block print:hidden">
           <NavSections />
         </aside>
+        {/* On a phone the bottom padding clears the fixed tab bar (3.5rem)
+            plus the home indicator, so the last line is never under either. */}
         <main className="min-w-0 flex-1 overflow-y-auto print:overflow-y-visible">
-          <div className="mx-auto flex min-h-full max-w-4xl flex-col has-[[data-wide]]:max-w-7xl px-4 pt-4 pb-20 md:px-6 md:pb-4 print:block print:min-h-0 print:max-w-none print:p-0">
+          <div className="mx-auto flex min-h-full max-w-4xl flex-col has-[[data-wide]]:max-w-7xl px-[max(1rem,env(safe-area-inset-left))] pt-4 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:px-6 md:pb-4 print:block print:min-h-0 print:max-w-none print:p-0">
             <div className="flex-1">{children}</div>
           </div>
         </main>

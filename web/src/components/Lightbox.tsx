@@ -42,14 +42,16 @@ export function Lightbox({ label, onClose, children }: LightboxProps) {
         event.stopPropagation();
         onClose();
       }}
-      className="fixed inset-0 z-[60] flex cursor-zoom-out items-center justify-center bg-black/80 p-4 pt-12 print:hidden md:p-10 md:pt-14"
+      // The insets keep the image and the close button out from under the
+      // status bar and home indicator on an installed iPhone app.
+      className="fixed inset-0 z-[60] flex cursor-zoom-out items-center justify-center bg-black/80 p-4 pt-[calc(3rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))] print:hidden md:p-10 md:pt-14"
     >
       <button
         type="button"
         onClick={onClose}
         aria-label="Close"
         autoFocus
-        className="absolute top-3 right-3 flex size-8 items-center justify-center rounded border border-white/20 bg-black/40 text-white/80 hover:text-white"
+        className="absolute top-[calc(0.75rem+env(safe-area-inset-top))] right-[calc(0.75rem+env(safe-area-inset-right))] flex size-11 md:size-8 items-center justify-center rounded border border-white/20 bg-black/40 text-white/80 hover:text-white"
       >
         <X className="size-4" aria-hidden="true" />
       </button>
