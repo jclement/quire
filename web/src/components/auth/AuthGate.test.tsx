@@ -65,7 +65,11 @@ describe("AuthGate", () => {
     let online = false;
     const restore = stubStatus(async () => {
       if (!online) {
-        throw new ApiError("UNREACHABLE", "The quire server is not reachable.", 0);
+        throw new ApiError(
+          "UNREACHABLE",
+          "The quire server is not reachable.",
+          0,
+        );
       }
       return { registered: true, authenticated: false };
     });

@@ -54,7 +54,7 @@ export function EditorToolbar({
     <div
       role="toolbar"
       aria-label="Editor tools"
-// The page pins it: DocumentScreen's header block on desktop, its
+      // The page pins it: DocumentScreen's header block on desktop, its
       // mobile edit bar on a phone.
       className="-mx-1 mb-1.5 flex flex-wrap items-center gap-0.5 border-b border-border bg-surface px-1 py-1.5 print:hidden"
     >

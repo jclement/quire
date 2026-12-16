@@ -378,9 +378,7 @@ function TaskRow({
         </Repeat>
       ) : null}
       {onTriage ? (
-        <span
-          className={`flex shrink-0 items-center max-md:hidden ${reveal}`}
-        >
+        <span className={`flex shrink-0 items-center max-md:hidden ${reveal}`}>
           {TRIAGE_ACTIONS.map((action) => {
             const Icon = TRIAGE_ICON[action.key];
             return (

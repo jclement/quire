@@ -280,22 +280,22 @@ function Checkbox(props: ComponentProps<"input"> & ExtraProps) {
   // 14px box, on coarse pointers only; it overhangs without moving the text.
   return (
     <label className="relative [@media(pointer:coarse)]:before:absolute [@media(pointer:coarse)]:before:-inset-[15px] [@media(pointer:coarse)]:before:content-['']">
-    <input
-      type="checkbox"
-      checked={props.checked ?? false}
-      disabled={!interactive}
-      onChange={onChange}
-      aria-label={
-        task
-          ? `Toggle task: ${task.text}`
-          : byLine
-            ? `Toggle task on line ${line}`
-            : "Task checkbox (not indexed)"
-      }
-      className={`mr-1.5 size-3.5 translate-y-0.5 rounded-sm accent-(--accent) ${
-        interactive ? "cursor-pointer" : ""
-      }`}
-    />
+      <input
+        type="checkbox"
+        checked={props.checked ?? false}
+        disabled={!interactive}
+        onChange={onChange}
+        aria-label={
+          task
+            ? `Toggle task: ${task.text}`
+            : byLine
+              ? `Toggle task on line ${line}`
+              : "Task checkbox (not indexed)"
+        }
+        className={`mr-1.5 size-3.5 translate-y-0.5 rounded-sm accent-(--accent) ${
+          interactive ? "cursor-pointer" : ""
+        }`}
+      />
     </label>
   );
 }

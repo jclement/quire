@@ -76,7 +76,9 @@ export const UPLOAD_TIMEOUT_MS = 120_000;
 
 /** The time limit for one call: longer when it carries a file. */
 export function timeoutFor(init?: RequestInit): number {
-  return init?.body instanceof FormData ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS;
+  return init?.body instanceof FormData
+    ? UPLOAD_TIMEOUT_MS
+    : REQUEST_TIMEOUT_MS;
 }
 
 /** The caller's own abort signal, if any, joined with the time limit. */

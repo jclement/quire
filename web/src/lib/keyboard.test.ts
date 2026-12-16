@@ -6,9 +6,7 @@ import { keyboardInset } from "./keyboard.ts";
 
 describe("keyboardInset", () => {
   test("no keyboard: the visual viewport fills the layout viewport", () => {
-    expect(keyboardInset(844, { height: 844, offsetTop: 0, scale: 1 })).toBe(
-      0,
-    );
+    expect(keyboardInset(844, { height: 844, offsetTop: 0, scale: 1 })).toBe(0);
   });
 
   test("keyboard up: the hidden strip at the bottom", () => {
@@ -24,14 +22,10 @@ describe("keyboardInset", () => {
   });
 
   test("a pinch-zoom is not a keyboard", () => {
-    expect(keyboardInset(844, { height: 422, offsetTop: 0, scale: 2 })).toBe(
-      0,
-    );
+    expect(keyboardInset(844, { height: 422, offsetTop: 0, scale: 2 })).toBe(0);
   });
 
   test("browser chrome settling by a few pixels is not a keyboard", () => {
-    expect(keyboardInset(844, { height: 800, offsetTop: 0, scale: 1 })).toBe(
-      0,
-    );
+    expect(keyboardInset(844, { height: 800, offsetTop: 0, scale: 1 })).toBe(0);
   });
 });

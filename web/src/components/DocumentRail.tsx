@@ -317,7 +317,12 @@ export function DocumentRailCompact({
   const owed = waitingOn ?? [];
   const owedIds = new Set(owed.map((task) => task.id));
   const tasks = (openTasks ?? []).filter((task) => !owedIds.has(task.id));
-  if (!prepPath && owed.length === 0 && tasks.length === 0 && decisions.length === 0) {
+  if (
+    !prepPath &&
+    owed.length === 0 &&
+    tasks.length === 0 &&
+    decisions.length === 0
+  ) {
     return null;
   }
   return (
@@ -429,10 +434,7 @@ function OpenTaskList({ tasks }: { tasks: Task[] }) {
             title={`${task.text} — in ${task.doc_title}${task.due ? `, due ${task.due}` : ""}`}
             className="-ml-px flex items-start gap-1.5 border-l border-transparent py-0.5 pr-1 pl-2 text-xs leading-snug text-muted hover:border-border hover:text-body"
           >
-            <Square
-              className="mt-0.5 size-3 shrink-0"
-              aria-hidden="true"
-            />
+            <Square className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
             <span className="line-clamp-2">
               {task.text}
               {task.due ? (
@@ -460,10 +462,7 @@ function DecisionList({ decisions }: { decisions: Decision[] }) {
               title={`${decision.text} — ${decision.date}, in ${decision.title}`}
               className="-ml-px flex items-start gap-1.5 border-l border-transparent py-0.5 pr-1 pl-2 text-xs leading-snug text-muted hover:border-border hover:text-body"
             >
-              <Gavel
-                className="mt-0.5 size-3 shrink-0"
-                aria-hidden="true"
-              />
+              <Gavel className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
               <span className="line-clamp-2">
                 {plainDecisionText(decision.text)}
                 <span className="ml-1 whitespace-nowrap font-mono text-[10px]">
