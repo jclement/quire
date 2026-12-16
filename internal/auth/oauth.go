@@ -7,10 +7,12 @@ package auth
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -32,6 +34,12 @@ const (
 	// maxUnconsentedClients caps DCR so anonymous registration can't fill
 	// the table; consented clients don't count.
 	maxUnconsentedClients = 20
+	// unconsentedClientTTL is how long a registration may wait for consent
+	// before it is pruned. Without pruning, the cap above was permanent:
+	// twenty anonymous registrations bricked OAuth for good, and Settings
+	// never shows unconsented clients, so nothing would ever clear them.
+	// An hour is far longer than any real connect flow takes.
+	unconsentedClientTTL = time.Hour
 )
 
 func hashToken(raw string) string {
@@ -61,6 +69,10 @@ type OAuthClient struct {
 func (s *Store) RegisterOAuthClient(name string, redirectURIs []string) (OAuthClient, error) {
 	if len(redirectURIs) == 0 {
 		return OAuthClient{}, fmt.Errorf("redirect_uris is required")
+	}
+	cutoff := time.Now().Add(-unconsentedClientTTL).UTC().Format(time.RFC3339)
+	if _, err := s.DB.Exec("DELETE FROM oauth_clients WHERE consented_at = '' AND created_at < ?", cutoff); err != nil {
+		return OAuthClient{}, fmt.Errorf("pruning stale client registrations: %w", err)
 	}
 	var unconsented int
 	if err := s.DB.QueryRow("SELECT COUNT(*) FROM oauth_clients WHERE consented_at = ''").Scan(&unconsented); err != nil {
@@ -101,14 +113,40 @@ func (s *Store) GetOAuthClient(id string) (OAuthClient, error) {
 	return c, nil
 }
 
-// AllowsRedirect reports whether uri exactly matches a registered redirect.
+// AllowsRedirect reports whether uri matches a registered redirect: exactly,
+// or — for a loopback http redirect — in everything but the port. Native
+// apps (Claude Code among them) listen on whatever port the OS hands them
+// at the moment of login, so the port they registered is not the one they
+// return to; RFC 8252 §7.3 and OAuth 2.1 require the server to allow that.
 func (c OAuthClient) AllowsRedirect(uri string) bool {
 	for _, registered := range c.RedirectURIs {
-		if registered == uri {
+		if registered == uri || sameLoopbackRedirect(registered, uri) {
 			return true
 		}
 	}
 	return false
+}
+
+// sameLoopbackRedirect reports whether a and b are http loopback URIs that
+// differ at most in port.
+func sameLoopbackRedirect(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil || ua.Scheme != "http" || ub.Scheme != "http" {
+		return false
+	}
+	if !IsLoopbackHost(ua.Hostname()) || ua.Hostname() != ub.Hostname() {
+		return false
+	}
+	return ua.User == nil && ub.User == nil &&
+		ua.EscapedPath() == ub.EscapedPath() && ua.RawQuery == ub.RawQuery &&
+		ua.Fragment == "" && ub.Fragment == ""
+}
+
+// IsLoopbackHost reports whether host (no port) is a loopback name: the
+// only hosts a plain-http redirect may point at.
+func IsLoopbackHost(host string) bool {
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 // ---- authorization codes ----
@@ -135,19 +173,22 @@ func (s *Store) MintOAuthCode(clientID, redirectURI, challenge, scopes string) (
 // RedeemOAuthCode consumes a code after verifying the PKCE verifier and
 // binding parameters, returning the granted scopes.
 func (s *Store) RedeemOAuthCode(code, clientID, redirectURI, verifier string) (scopes string, _ error) {
-	var challenge, storedClient, storedRedirect, expires, used string
-	err := s.DB.QueryRow(`SELECT challenge, client_id, redirect_uri, scopes, expires_at, used_at
+	var challenge, storedClient, storedRedirect, expires string
+	err := s.DB.QueryRow(`SELECT challenge, client_id, redirect_uri, scopes, expires_at
 		FROM oauth_codes WHERE code_hash = ?`, hashToken(code)).
-		Scan(&challenge, &storedClient, &storedRedirect, &scopes, &expires, &used)
+		Scan(&challenge, &storedClient, &storedRedirect, &scopes, &expires)
 	if err != nil {
 		return "", fmt.Errorf("invalid code")
 	}
-	// Single-use: burn before verifying so a race cannot redeem twice.
-	if _, err := s.DB.Exec("UPDATE oauth_codes SET used_at = ? WHERE code_hash = ? AND used_at = ''",
-		time.Now().UTC().Format(time.RFC3339), hashToken(code)); err != nil {
-		return "", err
+	// Single-use: burn before verifying. The burn is the compare-and-swap —
+	// of two concurrent redemptions exactly one changes the row, so a
+	// read-then-check of used_at (which both could pass) decides nothing.
+	res, err := s.DB.Exec("UPDATE oauth_codes SET used_at = ? WHERE code_hash = ? AND used_at = ''",
+		time.Now().UTC().Format(time.RFC3339), hashToken(code))
+	if err != nil {
+		return "", fmt.Errorf("burning code: %w", err)
 	}
-	if used != "" {
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return "", fmt.Errorf("code already used")
 	}
 	if t, err := time.Parse(time.RFC3339, expires); err != nil || time.Now().After(t) {
@@ -176,20 +217,9 @@ type OAuthTokenPair struct {
 
 // MintOAuthTokens issues a new access/refresh pair for a client.
 func (s *Store) MintOAuthTokens(clientID, scopes string) (OAuthTokenPair, error) {
-	access, err := randomHex(32)
+	pair, err := newOAuthTokenPair(scopes)
 	if err != nil {
 		return OAuthTokenPair{}, err
-	}
-	refresh, err := randomHex(32)
-	if err != nil {
-		return OAuthTokenPair{}, err
-	}
-	pair := OAuthTokenPair{
-		AccessToken:      oauthAccessPrefix + access,
-		RefreshToken:     oauthRefreshPrefix + refresh,
-		Scopes:           scopes,
-		AccessExpiresIn:  int64(oauthAccessTTL / time.Second),
-		RefreshExpiresAt: time.Now().Add(oauthRefreshTTL).UTC(),
 	}
 	_, err = s.DB.Exec(`INSERT INTO oauth_tokens
 		(client_id, access_hash, refresh_hash, scopes, access_expires_at, refresh_expires_at, created_at)
@@ -204,36 +234,101 @@ func (s *Store) MintOAuthTokens(clientID, scopes string) (OAuthTokenPair, error)
 	return pair, nil
 }
 
-// RotateOAuthTokens exchanges a refresh token for a new pair. The previous
-// refresh hash stays valid for a short grace window (network retries), then
-// dies; reuse outside the window revokes the grant (theft signal).
-func (s *Store) RotateOAuthTokens(refreshToken string) (OAuthTokenPair, error) {
+// RotateOAuthTokens exchanges a refresh token for a new pair. clientID, when
+// the client sends one, must be the grant's. The previous refresh token
+// stays valid for a short grace window after rotation (a client whose
+// response was lost retries with it), then dies; reuse outside the window
+// revokes the grant (theft signal).
+//
+// A grace-window replay is served without moving the window: the replayed
+// token stays the "previous" one and rotated_at keeps its time. Before, a
+// replay recorded the replayed token as previous again and restarted the
+// clock, so a stolen token could mint fresh pairs forever, once a minute,
+// and never trip reuse detection.
+func (s *Store) RotateOAuthTokens(refreshToken, clientID string) (OAuthTokenPair, error) {
 	h := hashToken(refreshToken)
-	var id int64
-	var clientID, scopes, refreshExpires, revoked, rotatedAt string
-	var isPrev bool
+	var grant refreshGrant
 	err := s.DB.QueryRow(`SELECT id, client_id, scopes, refresh_expires_at, revoked_at, rotated_at, refresh_hash != ?
 		FROM oauth_tokens WHERE refresh_hash = ? OR prev_refresh_hash = ?`, h, h, h).
-		Scan(&id, &clientID, &scopes, &refreshExpires, &revoked, &rotatedAt, &isPrev)
+		Scan(&grant.id, &grant.clientID, &grant.scopes, &grant.refreshExpires, &grant.revoked, &grant.rotatedAt, &grant.isPrev)
 	if err != nil {
 		return OAuthTokenPair{}, fmt.Errorf("invalid refresh token")
 	}
-	if revoked != "" {
-		return OAuthTokenPair{}, fmt.Errorf("grant revoked")
-	}
-	if t, err := time.Parse(time.RFC3339, refreshExpires); err != nil || time.Now().After(t) {
-		return OAuthTokenPair{}, fmt.Errorf("refresh token expired")
-	}
-	if isPrev {
-		// The already-rotated token: honored only inside the grace window.
-		t, err := time.Parse(time.RFC3339, rotatedAt)
-		if err != nil || time.Since(t) > oauthRotateGrace {
-			_, _ = s.DB.Exec("UPDATE oauth_tokens SET revoked_at = ? WHERE id = ?",
-				time.Now().UTC().Format(time.RFC3339), id)
-			return OAuthTokenPair{}, fmt.Errorf("refresh token reuse detected; grant revoked")
-		}
+	if err := s.checkRefreshGrant(grant, clientID); err != nil {
+		return OAuthTokenPair{}, err
 	}
 
+	pair, err := newOAuthTokenPair(grant.scopes)
+	if err != nil {
+		return OAuthTokenPair{}, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	// Each UPDATE is a compare-and-swap on the state the SELECT saw, so two
+	// refreshes racing on one token cannot both succeed: the loser changes
+	// no row and is refused, and may retry inside the grace window.
+	var res sql.Result
+	if grant.isPrev {
+		res, err = s.DB.Exec(`UPDATE oauth_tokens SET
+				access_hash = ?, refresh_hash = ?, access_expires_at = ?, refresh_expires_at = ?
+			WHERE id = ? AND prev_refresh_hash = ? AND rotated_at = ? AND revoked_at = ''`,
+			hashToken(pair.AccessToken), hashToken(pair.RefreshToken),
+			time.Now().Add(oauthAccessTTL).UTC().Format(time.RFC3339),
+			pair.RefreshExpiresAt.Format(time.RFC3339), grant.id, h, grant.rotatedAt)
+	} else {
+		res, err = s.DB.Exec(`UPDATE oauth_tokens SET
+				access_hash = ?, refresh_hash = ?, prev_refresh_hash = ?, rotated_at = ?,
+				access_expires_at = ?, refresh_expires_at = ?
+			WHERE id = ? AND refresh_hash = ? AND revoked_at = ''`,
+			hashToken(pair.AccessToken), hashToken(pair.RefreshToken), h, now,
+			time.Now().Add(oauthAccessTTL).UTC().Format(time.RFC3339),
+			pair.RefreshExpiresAt.Format(time.RFC3339), grant.id, h)
+	}
+	if err != nil {
+		return OAuthTokenPair{}, fmt.Errorf("rotating tokens: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return OAuthTokenPair{}, fmt.Errorf("refresh token was used concurrently; retry")
+	}
+	return pair, nil
+}
+
+// refreshGrant is the oauth_tokens row a refresh token resolved to.
+type refreshGrant struct {
+	id                                                   int64
+	clientID, scopes, refreshExpires, revoked, rotatedAt string
+	// isPrev: the token presented is the already-rotated one.
+	isPrev bool
+}
+
+// checkRefreshGrant decides whether grant may be refreshed by clientID, and
+// revokes it when the presented token is a replay outside the grace window.
+func (s *Store) checkRefreshGrant(grant refreshGrant, clientID string) error {
+	if grant.revoked != "" {
+		return fmt.Errorf("grant revoked")
+	}
+	// Public clients identify themselves with client_id but cannot prove it,
+	// so this is a consistency check rather than authentication: a token
+	// presented under another client's name is refused.
+	if clientID != "" && clientID != grant.clientID {
+		return fmt.Errorf("refresh token was not issued to this client")
+	}
+	if t, err := time.Parse(time.RFC3339, grant.refreshExpires); err != nil || time.Now().After(t) {
+		return fmt.Errorf("refresh token expired")
+	}
+	if !grant.isPrev {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, grant.rotatedAt)
+	if err == nil && time.Since(t) <= oauthRotateGrace {
+		return nil
+	}
+	_, _ = s.DB.Exec("UPDATE oauth_tokens SET revoked_at = ? WHERE id = ?",
+		time.Now().UTC().Format(time.RFC3339), grant.id)
+	return fmt.Errorf("refresh token reuse detected; grant revoked")
+}
+
+// newOAuthTokenPair mints fresh access and refresh tokens.
+func newOAuthTokenPair(scopes string) (OAuthTokenPair, error) {
 	access, err := randomHex(32)
 	if err != nil {
 		return OAuthTokenPair{}, err
@@ -242,25 +337,13 @@ func (s *Store) RotateOAuthTokens(refreshToken string) (OAuthTokenPair, error) {
 	if err != nil {
 		return OAuthTokenPair{}, err
 	}
-	pair := OAuthTokenPair{
+	return OAuthTokenPair{
 		AccessToken:      oauthAccessPrefix + access,
 		RefreshToken:     oauthRefreshPrefix + refresh,
 		Scopes:           scopes,
 		AccessExpiresIn:  int64(oauthAccessTTL / time.Second),
 		RefreshExpiresAt: time.Now().Add(oauthRefreshTTL).UTC(),
-	}
-	_, err = s.DB.Exec(`UPDATE oauth_tokens SET
-			access_hash = ?, refresh_hash = ?, prev_refresh_hash = ?, rotated_at = ?,
-			access_expires_at = ?, refresh_expires_at = ?
-		WHERE id = ?`,
-		hashToken(pair.AccessToken), hashToken(pair.RefreshToken), h,
-		time.Now().UTC().Format(time.RFC3339),
-		time.Now().Add(oauthAccessTTL).UTC().Format(time.RFC3339),
-		pair.RefreshExpiresAt.Format(time.RFC3339), id)
-	if err != nil {
-		return OAuthTokenPair{}, fmt.Errorf("rotating tokens: %w", err)
-	}
-	return pair, nil
+	}, nil
 }
 
 // RevokeOAuthToken revokes the grant holding the given access or refresh

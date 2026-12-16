@@ -49,6 +49,13 @@ func ClientIP(r *http.Request, trusted []netip.Prefix) string {
 	return peer
 }
 
+// FromTrustedProxy reports whether r's immediate peer is one of the
+// configured proxies, so its forwarding headers may be believed.
+func FromTrustedProxy(r *http.Request, trusted []netip.Prefix) bool {
+	addr, err := netip.ParseAddr(hostOf(r.RemoteAddr))
+	return err == nil && trustedPeer(addr, trusted)
+}
+
 func trustedPeer(addr netip.Addr, trusted []netip.Prefix) bool {
 	addr = addr.Unmap()
 	for _, prefix := range trusted {

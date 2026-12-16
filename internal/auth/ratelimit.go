@@ -32,18 +32,37 @@ const maxTrackedClients = 4096
 type rateLimiter struct {
 	mu       sync.Mutex
 	attempts map[string][]time.Time
+	window   time.Duration
+	budget   int // attempts allowed per window
 }
 
 func newRateLimiter() *rateLimiter {
-	return &rateLimiter{attempts: map[string][]time.Time{}}
+	return newRateLimiterWith(rateWindow, rateAttempts)
 }
+
+func newRateLimiterWith(window time.Duration, budget int) *rateLimiter {
+	return &rateLimiter{attempts: map[string][]time.Time{}, window: window, budget: budget}
+}
+
+// RateLimiter is the same sliding-window limiter for other packages'
+// unauthenticated endpoints (the OAuth server's register/token/revoke).
+type RateLimiter struct{ rl *rateLimiter }
+
+// NewRateLimiter allows budget attempts per client per window.
+func NewRateLimiter(window time.Duration, budget int) *RateLimiter {
+	return &RateLimiter{rl: newRateLimiterWith(window, budget)}
+}
+
+// Allow records an attempt by client (an address from ClientIP) and
+// reports whether it is within budget.
+func (l *RateLimiter) Allow(client string) bool { return l.rl.allow(client) }
 
 // allow records an attempt for client and reports whether it is within
 // budget. Old entries age out as they fall past the window.
 func (rl *rateLimiter) allow(client string) bool {
 	host := client
 	now := time.Now()
-	cutoff := now.Add(-rateWindow)
+	cutoff := now.Add(-rl.window)
 
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
@@ -56,7 +75,7 @@ func (rl *rateLimiter) allow(client string) bool {
 			recent = append(recent, t)
 		}
 	}
-	if len(recent) >= rateAttempts {
+	if len(recent) >= rl.budget {
 		rl.attempts[host] = recent
 		return false
 	}
@@ -81,8 +100,14 @@ func (rl *rateLimiter) evictStale(cutoff time.Time) {
 // limited wraps an auth handler with the rate check, answering 429 with
 // Retry-After per the house baseline.
 func (h *HTTPConfig) limited(next http.HandlerFunc) http.HandlerFunc {
+	return h.limitedBy(h.limiter, next)
+}
+
+// limitedBy is limited with an explicit budget, for endpoints that must not
+// spend the login bucket.
+func (h *HTTPConfig) limitedBy(rl *rateLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !h.limiter.allow(ClientIP(r, h.TrustedProxies)) {
+		if !rl.allow(ClientIP(r, h.TrustedProxies)) {
 			w.Header().Set("Retry-After", "300")
 			authError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many attempts — try again in a few minutes")
 			return
