@@ -264,10 +264,12 @@ test("a quick swipe across the projects board scrolls it, not a card", async ({
     });
   await touch("touchStart", 0);
   for (let dx = -20; dx >= -200; dx -= 20) await touch("touchMove", dx);
+  // Mid-swipe, no card is being carried (dnd-kit marks a lifted card
+  // aria-pressed).
+  await expect(
+    page.locator("[aria-roledescription][aria-pressed='true']"),
+  ).toHaveCount(0);
   await touch("touchEnd", -200);
-
-  // No card was lifted, so nothing moved column or changed status.
-  await expect(page.locator("[aria-roledescription='draggable'][aria-pressed='true']")).toHaveCount(0);
   const doc = await (await page.request.get(`/api/v1/documents/${path}`)).json();
   expect(doc.data.frontmatter.status).toBe("active");
 });
