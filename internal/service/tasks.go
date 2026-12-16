@@ -266,15 +266,16 @@ func (s *Service) applyTaskDone(row index.TaskRow, done bool) (Task, error) {
 		return Task{}, fmt.Errorf("task %s: source line not found (file changed); reindex and retry", row.ID)
 	}
 
-	original := lines[lineIdx]
-	lines[lineIdx], _ = toggleTaskLine(original, s.today())
+	original, cr := splitCR(lines[lineIdx])
+	toggled, _ := toggleTaskLine(original, s.today())
+	lines[lineIdx] = toggled + cr
 
 	// Completing a recurring task spawns its next occurrence on the line
 	// below. If the spec is malformed we complete anyway — losing a
 	// checkbox-tick to a typo'd recurrence would be worse.
 	if done && row.Recur != "" {
 		if next, err := nextOccurrenceLine(original, row, s.today()); err == nil {
-			lines = append(lines[:lineIdx+1], append([]string{next}, lines[lineIdx+1:]...)...)
+			lines = append(lines[:lineIdx+1], append([]string{next + cr}, lines[lineIdx+1:]...)...)
 		}
 	}
 
@@ -352,7 +353,7 @@ func (s *Service) editTask(id string, edit TaskEdit) (Task, error) {
 		return Task{}, fmt.Errorf("task %s: source line not found (file changed); reindex and retry", id)
 	}
 
-	line := lines[lineIdx]
+	line, cr := splitCR(lines[lineIdx])
 	if edit.Due != nil {
 		line = setMarkerDate(line, "📅", row.Due, *edit.Due)
 	}
@@ -382,7 +383,7 @@ func (s *Service) editTask(id string, edit TaskEdit) (Task, error) {
 	if edit.WaitingOn != nil && strings.TrimSpace(*edit.WaitingOn) != "" {
 		line = s.waitOn(line, *edit.WaitingOn)
 	}
-	lines[lineIdx] = line
+	lines[lineIdx] = line + cr
 
 	if _, err := s.UpdateDocument(row.DocPath, strings.Join(lines, "\n"), f.SHA256); err != nil {
 		return Task{}, err
@@ -485,6 +486,17 @@ func taskLineMatches(line string, row index.TaskRow) bool {
 // used to index fine and then refuse to toggle, because this looked for
 // "- [ ]" alone and quietly wrote the line back unchanged.
 var checkboxRe = regexp.MustCompile(`^(\s*[-*+] )\[([ xX])\]`)
+
+// splitCR separates a line split on "\n" from the "\r" a CRLF file leaves at
+// its end. Task edits work on the line without it and put it back, so a
+// marker lands before the line ending rather than after it ("- [x] task\r
+// ✅ 2026-12-15") and the file keeps its endings.
+func splitCR(line string) (text, cr string) {
+	if trimmed, found := strings.CutSuffix(line, "\r"); found {
+		return trimmed, "\r"
+	}
+	return line, ""
+}
 
 // toggleTaskLine flips one checkbox line, maintaining the ✅ stamp.
 func toggleTaskLine(line, today string) (string, bool) {

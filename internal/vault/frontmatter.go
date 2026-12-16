@@ -12,29 +12,46 @@ import (
 	"github.com/goccy/go-yaml"
 )
 
-var fmDelimiter = []byte("---")
-
 // SplitFrontmatter splits raw into the YAML block (without delimiters) and
 // the body. A document has frontmatter only if it starts with a `---` line
 // closed by another. Returns ok=false (and body=raw) otherwise.
+//
+// Files written on Windows (or by an editor set to CRLF) end their lines in
+// "\r\n"; the delimiters are matched in the file's own line ending, which
+// the opening line decides. Missing this used to make every such document
+// look frontmatter-less: share pages published the raw block, private keys
+// included, and set_frontmatter stacked a second block on top.
 func SplitFrontmatter(raw []byte) (yamlBlock, body []byte, ok bool) {
-	rest, found := bytes.CutPrefix(raw, append(fmDelimiter, '\n'))
+	nl := []byte(lineEnding(raw))
+	delimiter := append([]byte("---"), nl...)
+	rest, found := bytes.CutPrefix(raw, delimiter)
 	if !found {
 		return nil, raw, false
 	}
 	// The closing delimiter must sit on its own line.
-	if after, closed := bytes.CutPrefix(rest, append(fmDelimiter, '\n')); closed {
+	if after, closed := bytes.CutPrefix(rest, delimiter); closed {
 		return nil, after, true // empty frontmatter block
 	}
-	end := bytes.Index(rest, []byte("\n---\n"))
+	closing := append(append([]byte{}, nl...), delimiter...) // "\n---\n"
+	end := bytes.Index(rest, closing)
 	if end < 0 {
 		// Closing delimiter at EOF without trailing newline.
-		if bytes.HasSuffix(rest, []byte("\n---")) {
-			return rest[:len(rest)-len("\n---")], nil, true
+		atEOF := append(append([]byte{}, nl...), "---"...)
+		if bytes.HasSuffix(rest, atEOF) {
+			return rest[:len(rest)-len(atEOF)], nil, true
 		}
 		return nil, raw, false
 	}
-	return rest[:end], rest[end+len("\n---\n"):], true
+	return rest[:end], rest[end+len(closing):], true
+}
+
+// lineEnding is the line ending a document's frontmatter is written in:
+// "\r\n" when its opening delimiter line ends that way, "\n" otherwise.
+func lineEnding(raw []byte) string {
+	if bytes.HasPrefix(raw, []byte("---\r\n")) {
+		return "\r\n"
+	}
+	return "\n"
 }
 
 // ParseFrontmatter returns the document's frontmatter as a map (nil if none
@@ -74,12 +91,14 @@ func BuildDoc(fields [][2]string, body string) []byte {
 // RemoveFrontmatterKey deletes a top-level key, leaving every other line
 // (including comments) untouched. Removing the last key leaves an empty
 // block rather than guessing whether the user wants the delimiters gone.
+// The file's line ending is kept.
 func RemoveFrontmatterKey(raw []byte, key string) []byte {
 	block, body, ok := SplitFrontmatter(raw)
 	if !ok {
 		return raw
 	}
-	lines := strings.Split(string(block), "\n")
+	nl := lineEnding(raw)
+	lines := strings.Split(string(block), nl)
 	var kept []string
 	if start, end := keySpan(lines, key); start >= 0 {
 		kept = append(append(kept, lines[:start]...), lines[end:]...)
@@ -87,12 +106,12 @@ func RemoveFrontmatterKey(raw []byte, key string) []byte {
 		kept = lines
 	}
 	var b bytes.Buffer
-	b.WriteString("---\n")
-	if joined := strings.Join(kept, "\n"); strings.TrimSpace(joined) != "" {
-		b.WriteString(strings.TrimSuffix(joined, "\n"))
-		b.WriteString("\n")
+	b.WriteString("---" + nl)
+	if joined := strings.Join(kept, nl); strings.TrimSpace(joined) != "" {
+		b.WriteString(strings.TrimSuffix(joined, nl))
+		b.WriteString(nl)
 	}
-	b.WriteString("---\n")
+	b.WriteString("---" + nl)
 	b.Write(body)
 	return b.Bytes()
 }
@@ -101,30 +120,41 @@ func RemoveFrontmatterKey(raw []byte, key string) []byte {
 // frontmatter, replacing the key's line if present (preserving everything
 // else byte-for-byte) or appending it just before the closing delimiter.
 // Documents without frontmatter gain a minimal block. Nested keys are out of
-// scope — quire's own schema is flat scalars and inline lists.
+// scope — quire's own schema is flat scalars and inline lists. Lines are
+// split and joined in the file's own line ending, so a CRLF file stays CRLF.
 func SetFrontmatterKey(raw []byte, key, value string) []byte {
-	block, _, ok := SplitFrontmatter(raw)
+	block, body, ok := SplitFrontmatter(raw)
 	newLine := key + ": " + value
 	if !ok {
-		return append([]byte("---\n"+newLine+"\n---\n"), raw...)
+		nl := bodyLineEnding(raw)
+		return append([]byte("---"+nl+newLine+nl+"---"+nl), raw...)
 	}
 
-	lines := strings.Split(string(block), "\n")
+	nl := lineEnding(raw)
+	lines := strings.Split(string(block), nl)
 	if start, end := keySpan(lines, key); start >= 0 {
 		lines = append(append(append([]string{}, lines[:start]...), newLine), lines[end:]...)
 	} else {
 		lines = append(lines, newLine)
 	}
-	newBlock := strings.Join(lines, "\n")
+	newBlock := strings.Join(lines, nl)
 
 	// Reassemble around the original body bytes.
-	_, body, _ := SplitFrontmatter(raw)
 	var b bytes.Buffer
-	b.WriteString("---\n")
-	b.WriteString(strings.TrimSuffix(newBlock, "\n"))
-	b.WriteString("\n---\n")
+	b.WriteString("---" + nl)
+	b.WriteString(strings.TrimSuffix(newBlock, nl))
+	b.WriteString(nl + "---" + nl)
 	b.Write(body)
 	return b.Bytes()
+}
+
+// bodyLineEnding guesses the line ending of a document with no frontmatter
+// from its first line, so a block added to a CRLF file matches it.
+func bodyLineEnding(raw []byte) string {
+	if i := bytes.IndexByte(raw, '\n'); i > 0 && raw[i-1] == '\r' {
+		return "\r\n"
+	}
+	return "\n"
 }
 
 // keySpan finds the lines a top-level key occupies: its own line plus any
