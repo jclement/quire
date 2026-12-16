@@ -179,10 +179,10 @@ const searchRoute = createRoute({
   }),
   component: function SearchRouteComponent() {
     const { q, mode } = searchRoute.useSearch();
-    // Keyed so arriving with a fresh ?q= reseeds the input.
-    return (
-      <SearchPage key={q ?? ""} initialQuery={q ?? ""} initialMode={mode} />
-    );
+    // Not keyed on q: the page writes ?q= as you type, and a key remounted
+    // the input on every write. SearchPage reseeds itself when ?q= changes
+    // from outside.
+    return <SearchPage initialQuery={q ?? ""} initialMode={mode} />;
   },
 });
 
