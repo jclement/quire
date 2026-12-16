@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -211,5 +213,61 @@ func TestDeleteIfUnchanged(t *testing.T) {
 	}
 	if v.Exists("notes/a.md") {
 		t.Errorf("file survived a delete at its current hash")
+	}
+}
+
+// TestSymlinksCannotLeaveTheVault: ValidatePath is lexical, so before the
+// vault went through os.Root a symlink inside it — from a git pull or an
+// unpacked archive — let a read, write or delete of an ordinary-looking
+// path reach any file the server's user could. Links that stay inside the
+// vault still work.
+func TestSymlinksCannotLeaveTheVault(t *testing.T) {
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.md")
+	if err := os.WriteFile(secret, []byte("outside\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A file symlink and a directory symlink, both pointing out.
+	if err := os.Symlink(secret, filepath.Join(v.Dir, "notes", "leak.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(v.Dir, "notes", "escape")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, rel := range []string{"notes/leak.md", "notes/escape/secret.md"} {
+		if _, err := v.Read(rel); err == nil {
+			t.Errorf("Read(%s) followed a symlink out of the vault", rel)
+		}
+		if v.Exists(rel) {
+			t.Errorf("Exists(%s) followed a symlink out of the vault", rel)
+		}
+	}
+	if err := v.Delete("notes/escape/secret.md"); err == nil {
+		t.Error("Delete through a directory symlink left the vault")
+	}
+	if _, err := v.Write("notes/escape/new.md", []byte("planted\n"), ""); err == nil {
+		t.Error("Write through a directory symlink left the vault")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new.md")); err == nil {
+		t.Error("a file was created outside the vault")
+	}
+	if raw, _ := os.ReadFile(secret); string(raw) != "outside\n" {
+		t.Errorf("the outside file changed: %q", raw)
+	}
+
+	// A link that stays inside the vault is fine.
+	if _, err := v.Write("notes/real.md", []byte("# Real\n"), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.md", filepath.Join(v.Dir, "notes", "alias.md")); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := v.Read("notes/alias.md"); err != nil || string(f.Raw) != "# Real\n" {
+		t.Errorf("in-vault symlink: %q, %v", f.Raw, err)
 	}
 }
