@@ -91,3 +91,44 @@ func TestMiddlewareAuditsAgentWrites(t *testing.T) {
 		t.Errorf("successful write row = %+v", rows[1])
 	}
 }
+
+// TestAuditPrunesOnCadence: pruning keyed off rec.ID, which callers never
+// set, so every insert ran a full-table DELETE. It now runs once per
+// auditPruneEvery inserts, keyed off the new row's id.
+func TestAuditPrunesOnCadence(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.DB.Close() })
+
+	// Fill the table to just past its bound in one statement, ending one
+	// short of a prune boundary.
+	seed := maxAuditRows + auditPruneEvery - 2
+	if _, err := store.DB.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?)
+		INSERT INTO audit_log (at, principal, action, path, detail, ok)
+		SELECT '2026-01-01T00:00:00Z', 'seed', 'x', '', '', 1 FROM n`, seed); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		var n int
+		if err := store.DB.QueryRow("SELECT COUNT(*) FROM audit_log").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	record := func() {
+		if err := store.RecordAudit(AuditRecord{Principal: "claude", Action: "mcp:x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	record() // id seed+1: not a boundary, so no prune
+	if got := count(); got != seed+1 {
+		t.Errorf("after a non-boundary insert: %d rows, want %d (pruned every insert)", got, seed+1)
+	}
+	record() // id seed+2 = maxAuditRows+auditPruneEvery: a boundary
+	if got := count(); got != maxAuditRows {
+		t.Errorf("after a boundary insert: %d rows, want %d", got, maxAuditRows)
+	}
+}

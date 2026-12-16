@@ -17,6 +17,10 @@ import (
 // instance does not need an unbounded history of tool calls.
 const maxAuditRows = 20_000
 
+// auditPruneEvery is how many inserts pass between prunes. Pruning is a
+// full-table delete, and the table may run this far over its bound.
+const auditPruneEvery = 100
+
 // AuditRecord is one row as stored.
 type AuditRecord struct {
 	ID        int64
@@ -39,13 +43,19 @@ func (s *Store) RecordAudit(rec AuditRecord) error {
 	if len(rec.Detail) > 200 {
 		rec.Detail = rec.Detail[:200] + "…"
 	}
-	_, err := s.DB.Exec(`INSERT INTO audit_log (at, principal, action, path, detail, ok) VALUES (?, ?, ?, ?, ?, ?)`,
+	res, err := s.DB.Exec(`INSERT INTO audit_log (at, principal, action, path, detail, ok) VALUES (?, ?, ?, ?, ?, ?)`,
 		time.Now().UTC().Format(time.RFC3339), rec.Principal, rec.Action, rec.Path, rec.Detail, rec.OK)
 	if err != nil {
 		return fmt.Errorf("recording audit: %w", err)
 	}
-	// Prune occasionally rather than on every insert.
-	if rec.ID%100 == 0 {
+	// Prune occasionally rather than on every insert. The cadence keys off
+	// the new row's id; rec.ID is the caller's zero value, which made this
+	// a full-table DELETE on every single insert.
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil // the entry is recorded; pruning can wait for the next
+	}
+	if id%auditPruneEvery == 0 {
 		_, _ = s.DB.Exec(`DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?)`, maxAuditRows)
 	}
 	return nil

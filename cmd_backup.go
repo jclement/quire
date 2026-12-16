@@ -1,7 +1,10 @@
 // `quire backup`: one tar.gz holding everything that matters — the vault
 // plus auth.db (snapshotted via VACUUM INTO so a live server can't hand us a
-// torn copy), config.yaml and the calendar feed list. The index is deliberately excluded: it is
-// rebuildable by design.
+// torn copy), config.yaml, settings.json and the calendar feed list. The
+// index is deliberately excluded: it is rebuildable by design.
+//
+// The archive holds password hashes, session tokens and secret feed URLs,
+// so it is created owner-only (0600), like the files it copies.
 package main
 
 import (
@@ -26,22 +29,49 @@ func runBackup(args []string) error {
 	if err != nil {
 		return err
 	}
-
 	out := fmt.Sprintf("quire-backup-%s.tar.gz", time.Now().Format("20060102-150405"))
 	if len(args) > 0 {
 		out = args[0]
 	}
-	f, err := os.Create(out)
+	files, err := writeBackup(cfg, out)
 	if err != nil {
-		return fmt.Errorf("creating %s: %w", out, err)
+		return err
 	}
-	defer f.Close()
+	fmt.Printf("backup written: %s (%d files)\nrestore: extract into an empty data dir and run `quire reindex`\n", out, files)
+	return nil
+}
 
+// backupFileMode is the archive's permission: owner-only, because it holds
+// auth.db and the feed secrets.
+const backupFileMode = 0o600
+
+// writeBackup writes the archive to out and returns how many files it holds.
+// Close errors are returned rather than deferred away: a gzip or tar footer
+// that failed to flush leaves an archive that will not extract.
+func writeBackup(cfg config.Config, out string) (files int, err error) {
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, backupFileMode)
+	if err != nil {
+		return 0, fmt.Errorf("creating %s: %w", out, err)
+	}
+	// OpenFile's mode applies only to a new file; overwriting an old,
+	// wider-permissioned backup must not keep its mode.
+	if err := f.Chmod(backupFileMode); err != nil {
+		f.Close()
+		return 0, fmt.Errorf("restricting %s: %w", out, err)
+	}
 	gz := gzip.NewWriter(f)
-	defer gz.Close()
 	tw := tar.NewWriter(gz)
-	defer tw.Close()
+	files, err = archiveData(cfg, tw)
+	for _, closer := range []io.Closer{tw, gz, f} {
+		if cerr := closer.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("finishing %s: %w", out, cerr)
+		}
+	}
+	return files, err
+}
 
+// archiveData adds everything a restore needs to tw.
+func archiveData(cfg config.Config, tw *tar.Writer) (int, error) {
 	files := 0
 	addFile := func(diskPath, tarPath string) error {
 		info, err := os.Stat(diskPath)
@@ -69,7 +99,7 @@ func runBackup(args []string) error {
 	}
 
 	// The vault, wholesale.
-	err = filepath.WalkDir(cfg.VaultDir(), func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(cfg.VaultDir(), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -83,44 +113,48 @@ func runBackup(args []string) error {
 		return addFile(p, filepath.ToSlash(rel))
 	})
 	if err != nil {
-		return fmt.Errorf("archiving vault: %w", err)
+		return files, fmt.Errorf("archiving vault: %w", err)
 	}
 
 	// auth.db via VACUUM INTO — a consistent snapshot even mid-write.
 	authPath := filepath.Join(cfg.StateDir(), "auth.db")
-	if _, err := os.Stat(authPath); err == nil {
-		snapshot := filepath.Join(os.TempDir(), fmt.Sprintf("quire-auth-snapshot-%d.db", os.Getpid()))
-		defer os.Remove(snapshot)
+	if fileExists(authPath) {
+		// A private directory, not a guessable name in the shared temp
+		// dir another user could pre-create or read.
+		tmpDir, err := os.MkdirTemp("", "quire-backup-")
+		if err != nil {
+			return files, fmt.Errorf("snapshot directory: %w", err)
+		}
+		defer os.RemoveAll(tmpDir)
+		snapshot := filepath.Join(tmpDir, "auth.db")
 		db, err := sql.Open("sqlite", authPath)
 		if err != nil {
-			return fmt.Errorf("opening auth.db: %w", err)
+			return files, fmt.Errorf("opening auth.db: %w", err)
 		}
 		_, err = db.Exec("VACUUM INTO ?", snapshot)
 		db.Close()
 		if err != nil {
-			return fmt.Errorf("snapshotting auth.db: %w", err)
+			return files, fmt.Errorf("snapshotting auth.db: %w", err)
 		}
 		if err := addFile(snapshot, ".quire/auth.db"); err != nil {
-			return fmt.Errorf("archiving auth.db: %w", err)
+			return files, fmt.Errorf("archiving auth.db: %w", err)
 		}
 	}
 
-	if cfgPath := filepath.Join(cfg.StateDir(), "config.yaml"); fileExists(cfgPath) {
-		if err := addFile(cfgPath, ".quire/config.yaml"); err != nil {
-			return fmt.Errorf("archiving config: %w", err)
+	// The small state files, each restored to the same place:
+	// config.yaml; settings.json (areas, time zone, work-item links —
+	// without it a restore silently loses them); and the calendar feed
+	// URLs, secrets the owner would otherwise dig out of each provider.
+	for _, name := range []string{"config.yaml", "settings.json", "calendar-feeds.json"} {
+		path := filepath.Join(cfg.StateDir(), name)
+		if !fileExists(path) {
+			continue
+		}
+		if err := addFile(path, ".quire/"+name); err != nil {
+			return files, fmt.Errorf("archiving %s: %w", name, err)
 		}
 	}
-
-	// Calendar feed URLs are secrets the owner would otherwise have to dig
-	// out of each provider again after a restore.
-	if feedsPath := filepath.Join(cfg.StateDir(), "calendar-feeds.json"); fileExists(feedsPath) {
-		if err := addFile(feedsPath, ".quire/calendar-feeds.json"); err != nil {
-			return fmt.Errorf("archiving calendar feeds: %w", err)
-		}
-	}
-
-	fmt.Printf("backup written: %s (%d files)\nrestore: extract into an empty data dir and run `quire reindex`\n", out, files)
-	return nil
+	return files, nil
 }
 
 func fileExists(p string) bool {
