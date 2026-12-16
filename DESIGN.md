@@ -59,8 +59,9 @@ data/
   vault/
     notes/  people/  companies/  projects/  meetings/  daily/  attachments/
   .quire/
-    index.db   # rebuildable, always. `quire reindex` drops and rebuilds; deleting it
-               # must never lose anything.
+    index.db   # rebuildable, always. `quire reindex` empties every table the
+               # schema declares (Index.Clear, so a new table is never missed)
+               # and rebuilds; deleting it must never lose anything.
     auth.db    # NOT rebuildable: passkeys, sessions, tokens, recovery codes
     config.yaml
     calendar-feeds.json  # secret ICS URLs, 0600 — see "Calendar feeds"
@@ -287,10 +288,14 @@ wrappers over the same service layer as REST, so permissions cannot drift:
 
 `search`, `get_document`, `create_note`, `update_document` (with `base_sha256`
 precondition), `append_to_document` (targeted section append — agents must not rewrite
-whole files), `create_person/project/meeting`, `list_tasks`, `create_task` (natural
-dates parsed server-side, resolved ISO echoed back; ambiguous name resolution returns
+whole files; appending to today's daily note creates it first, and the section
+scan shares quick capture's rule that a fenced `# line` is code and `#tag` is a
+tag), `create_person/project/meeting`, `list_tasks`, `create_task` (natural
+dates parsed server-side, resolved ISO echoed back — `edit_task` takes the same
+expressions; ambiguous name resolution returns
 candidates, never guesses), `complete_task`, `today` (the flagship composed call), `person_context`
-(the rollup a person page shows, as JSON), and `meeting_prep` (that rollup for
+(the rollup a person page shows, as JSON — the document with its rollups, each
+task sent once), and `meeting_prep` (that rollup for
 every attendee of a meeting at once), plus `calendar_events` and
 `create_meeting_from_event` over the owner's real calendar.
 
@@ -535,9 +540,13 @@ Daily notes are for capture; the week is for planning and looking back.
 `weekly/YYYY-Www.md` is a document type like any other, so it indexes,
 searches, links and templates for free. The review around it
 (`service/weekly.go`) is composed, never stored: completions inside the
-week, still-open work that was due before it ended, outstanding delegations,
-active projects that no open task points at, meetings held, documents
-touched. ISO weeks run Monday to Sunday and belong to the year holding their
+week, still-open work split into *slipped* (due before today, and no later
+than the week's end) and *due this week* (today through Sunday — on time,
+not late), outstanding delegations, active projects that no open task
+points at, meetings held, documents touched. "Active" is the board's status
+read through its aliases (`NormalizeProjectStatus`), filtered in the
+service rather than in SQL: the index once carried its own list of words
+and named the wrong ones, so complete projects showed up as stalled. ISO weeks run Monday to Sunday and belong to the year holding their
 Thursday, which is why 2026-W01 starts on 29 December 2025 — `service/weeks.go`
 is pure so that arithmetic is testable without a clock.
 
@@ -864,7 +873,9 @@ the critical path — Mermaid, syntax highlighter, lightbox lazy-loaded.
 **Keyboard model: Linear/Gmail-style single keys, not modal vim.** Outside text inputs,
 single keys are commands; inside editors, commands need modifiers. Focus is never
 nowhere; `Escape` always goes one level out. Day-one keys: `Cmd+K` palette (`>`
-commands, `#` tags, `@` people), `j/k` list movement, `Enter` open, `x` toggle task,
+commands, `#` tags, `@` people), `j/k` list movement (the arrows too, once
+a row has focus — until then they scroll the page, which on a document or
+the prose half of Today is what they are for; `keys/listMovement.ts`), `Enter` open, `x` toggle task,
 `e` edit, `Cmd+Enter` save+exit, `c` capture, `g` chords (`g t` Today, `g i` Inbox,
 `g d` daily…), `/` search, `Cmd+[`/`Cmd+]` history, `s` snooze (typed natural dates),
 `?` cheat sheet. A list may add its own per-item keys (`useListNav` `itemKeys`),
