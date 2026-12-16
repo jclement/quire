@@ -311,8 +311,8 @@ func toEvent(ev ical.Event, feed string, loc *time.Location) (Event, bool) {
 		return Event{}, false
 	}
 	event := Event{
-		UID:      propText(ev.Props, ical.PropUID),
-		Title:    strings.TrimSpace(propText(ev.Props, ical.PropSummary)),
+		UID:      oneLine(propText(ev.Props, ical.PropUID)),
+		Title:    oneLine(propText(ev.Props, ical.PropSummary)),
 		Location: strings.TrimSpace(propText(ev.Props, ical.PropLocation)),
 		Start:    start,
 		AllDay:   isDate(startProp),
@@ -370,6 +370,14 @@ func propText(props ical.Props, name string) string {
 		return ""
 	}
 	return textEscapes.Replace(prop.Value)
+}
+
+// oneLine folds a TEXT value onto one line. A title or UID becomes a note's
+// heading and frontmatter, where an escaped newline from the feed (\n is
+// legal in any TEXT value) would start a new YAML key or a new paragraph —
+// and a feed is whatever anyone who sends the owner an invite wrote.
+func oneLine(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 var textEscapes = strings.NewReplacer(`\\`, `\`, `\;`, ";", `\,`, ",", `\n`, "\n", `\N`, "\n")
