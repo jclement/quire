@@ -252,8 +252,8 @@ to a task uploads and embeds inline.
 
 `/weekly` is the tier above the daily note: planning and retro rather than
 capture. Everything above the note is composed from the index — what landed
-inside the week, what slipped, what is still delegated, which active projects
-have no open task at all, the meetings held and the documents touched — so a
+inside the week, what slipped (already late) and what is still due this week,
+what is still delegated, which active projects have no open task at all, the meetings held and the documents touched — so a
 Friday review is a reading rather than a remembering. The week's own note
 (`weekly/2026-W36.md`) is created on demand from `templates/weekly.md`.
 It also lists **recurrences that stopped**: a `🔁` task completed anywhere

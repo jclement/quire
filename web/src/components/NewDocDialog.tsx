@@ -5,7 +5,7 @@
 // fresh per open.
 import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { api } from "../api/client.ts";
 import { useDefaultArea, useTemplates } from "../api/queries.ts";
 import type { DocType } from "../api/types.ts";
@@ -65,20 +65,22 @@ function NewDocForm({ type, close }: { type: DocType; close: () => void }) {
   });
 
   const info = DOC_TYPE_INFO[type];
+  // A form, so Enter submits from any field: picking a template moves focus
+  // to the select, where the title input's own Enter handler used to be out
+  // of reach and Enter did nothing.
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (title.trim() && !create.isPending)
+      create.mutate({ title: title.trim() });
+  };
   return (
-    <>
+    <form onSubmit={submit} aria-label={`New ${info.label}`}>
       <div className="flex items-center gap-2 border-b border-border px-3 focus-within:border-accent">
         <info.icon className="size-4 shrink-0 text-muted" aria-hidden="true" />
         <input
           autoFocus
           value={title}
           onChange={(event) => setTitle(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && title.trim() && !create.isPending) {
-              event.preventDefault();
-              create.mutate({ title: title.trim() });
-            }
-          }}
           placeholder={`${info.label} title…`}
           aria-label={`New ${info.label} title`}
           {...noAutofill("new-doc-title")}
@@ -104,11 +106,20 @@ function NewDocForm({ type, close }: { type: DocType; close: () => void }) {
           </select>
         </label>
       ) : null}
-      <p className="px-3 py-2 text-xs text-muted">
-        {create.isError
-          ? `Couldn't create — ${create.error.message}`
-          : "↵ to create and open"}
-      </p>
-    </>
+      <div className="flex items-center gap-2 px-3 py-2">
+        <p className="flex-1 text-xs text-muted">
+          {create.isError
+            ? `Couldn't create — ${create.error.message}`
+            : "↵ to create and open"}
+        </p>
+        <button
+          type="submit"
+          disabled={!title.trim() || create.isPending}
+          className="flex h-7 items-center rounded border border-border px-2.5 text-xs text-body hover:bg-hover hover:text-heading disabled:opacity-50"
+        >
+          {create.isPending ? "Creating…" : "Create"}
+        </button>
+      </div>
+    </form>
   );
 }

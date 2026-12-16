@@ -29,7 +29,12 @@ import {
   type StripSync,
   useDefaultArea,
 } from "../api/queries.ts";
-import type { Document, ProjectStatus } from "../api/types.ts";
+import type { DocMeta, Document, ProjectStatus } from "../api/types.ts";
+import {
+  typeaheadRows,
+  useTypeahead,
+  type TypeaheadRow,
+} from "../lib/typeahead.ts";
 import { PROJECT_STATUSES, STATUS_INFO } from "../lib/projects.ts";
 import { docHref, DOC_TYPE_INFO } from "../lib/docs.ts";
 import {
@@ -277,6 +282,17 @@ function AddLinkPopover({
     (match) => match.title.toLowerCase() === typed.toLowerCase(),
   );
   const canCreate = typed.length > 0 && !exact && !create.isPending;
+  const rows = typeaheadRows(found, canCreate);
+  const typeahead = useTypeahead(typed, rows.length);
+  // Until the debounced query catches up, the rows on screen were found
+  // for older text: Enter then would link whoever matched a moment ago.
+  const stale = typed !== query;
+
+  const choose = (row: TypeaheadRow<DocMeta> | undefined) => {
+    if (!row) return;
+    if (row.kind === "match") onPick(row.item.title);
+    else create.mutate(typed);
+  };
 
   return (
     <>
@@ -294,11 +310,10 @@ function AddLinkPopover({
             event.stopPropagation();
             onClose();
           }
+          if (typeahead.handleArrow(event.key)) event.preventDefault();
           if (event.key === "Enter") {
             event.preventDefault();
-            const first = found[0];
-            if (first) onPick(first.title);
-            else if (canCreate) create.mutate(typed);
+            if (!stale) choose(rows[typeahead.active]);
           }
         }}
         className="absolute top-full left-0 z-20 mt-1 w-56 rounded border border-border bg-raised py-1 font-sans shadow-lg"
@@ -315,12 +330,13 @@ function AddLinkPopover({
           />
         </div>
         <ul className="max-h-48 overflow-y-auto">
-          {found.map((match) => (
+          {found.map((match, index) => (
             <li key={match.path}>
               <button
                 type="button"
                 onClick={() => onPick(match.title)}
-                className="flex h-8 w-full items-center gap-2 px-2 text-left text-xs text-body hover:bg-hover hover:text-heading"
+                aria-current={index === typeahead.active ? "true" : undefined}
+                className={`flex h-8 w-full items-center gap-2 px-2 text-left text-xs hover:bg-hover hover:text-heading ${index === typeahead.active ? "bg-hover text-heading" : "text-body"}`}
               >
                 <info.icon
                   className="size-3.5 shrink-0 text-muted"
@@ -335,7 +351,10 @@ function AddLinkPopover({
           <button
             type="button"
             onClick={() => create.mutate(typed)}
-            className="flex h-8 w-full items-center gap-2 border-t border-border px-2 text-left text-xs text-body hover:bg-hover hover:text-heading"
+            aria-current={
+              typeahead.active === found.length ? "true" : undefined
+            }
+            className={`flex h-8 w-full items-center gap-2 border-t border-border px-2 text-left text-xs hover:bg-hover hover:text-heading ${typeahead.active === found.length ? "bg-hover text-heading" : "text-body"}`}
           >
             <Plus className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
             <span className="truncate">
@@ -664,6 +683,8 @@ function AddTagPopover({
     .slice(0, TYPEAHEAD_LIMIT);
   const exact = found.includes(typed) || existing.includes(typed);
   const canCreate = typed.length > 0 && !exact;
+  const rows = typeaheadRows(found, canCreate);
+  const typeahead = useTypeahead(typed, rows.length);
   return (
     <>
       <div
@@ -679,10 +700,13 @@ function AddTagPopover({
             event.stopPropagation();
             onClose();
           }
+          if (typeahead.handleArrow(event.key)) event.preventDefault();
           if (event.key === "Enter") {
             event.preventDefault();
-            if (canCreate) onPick(typed);
-            else if (found[0]) onPick(found[0]);
+            // The highlighted row, which starts on the first match: typing
+            // "pro" meaning the existing "project" used to create "pro".
+            const row = rows[typeahead.active];
+            if (row) onPick(row.kind === "match" ? row.item : typed);
           }
         }}
         className="absolute top-full left-0 z-20 mt-1 w-56 rounded border border-border bg-raised py-1 font-sans shadow-lg"
@@ -699,12 +723,13 @@ function AddTagPopover({
           />
         </div>
         <ul className="max-h-48 overflow-y-auto">
-          {found.map((tag) => (
+          {found.map((tag, index) => (
             <li key={tag}>
               <button
                 type="button"
                 onClick={() => onPick(tag)}
-                className="flex h-8 w-full items-center gap-2 px-2 text-left text-xs text-body hover:bg-hover hover:text-heading"
+                aria-current={index === typeahead.active ? "true" : undefined}
+                className={`flex h-8 w-full items-center gap-2 px-2 text-left text-xs hover:bg-hover hover:text-heading ${index === typeahead.active ? "bg-hover text-heading" : "text-body"}`}
               >
                 <Hash
                   className="size-3.5 shrink-0 text-muted"
@@ -719,7 +744,10 @@ function AddTagPopover({
           <button
             type="button"
             onClick={() => onPick(typed)}
-            className="flex h-8 w-full items-center gap-2 border-t border-border px-2 text-left text-xs text-body hover:bg-hover hover:text-heading"
+            aria-current={
+              typeahead.active === found.length ? "true" : undefined
+            }
+            className={`flex h-8 w-full items-center gap-2 border-t border-border px-2 text-left text-xs hover:bg-hover hover:text-heading ${typeahead.active === found.length ? "bg-hover text-heading" : "text-body"}`}
           >
             <Plus className="size-3.5 shrink-0 text-muted" aria-hidden="true" />
             <span className="truncate">Add tag “{typed}”</span>

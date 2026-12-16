@@ -1,10 +1,12 @@
 // Autocomplete sources for the editor: `[[` completes against the document
 // index (with a create-if-missing entry that POSTs a new note before linking),
 // and `#` completes tags from whatever the caller has seen recently.
-import type {
-  Completion,
-  CompletionContext,
-  CompletionResult,
+import {
+  insertCompletionText,
+  pickedCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
 } from "@codemirror/autocomplete";
 import type { EditorView } from "@codemirror/view";
 import { api } from "../api/client.ts";
@@ -16,29 +18,67 @@ function wikilinkCompletion(title: string, detail: string): Completion {
   return { label: title, detail, apply: `${title}]]` };
 }
 
-/** Creates the missing note first, then links to the title the server settled
- * on — so the link resolves immediately. Falls back to a plain link if the
- * backend is unreachable (it will dangle until the note exists). */
-function createNoteCompletion(
+/** Links the typed name at once and creates the note in the background.
+ * The link goes in synchronously because `from`/`to` describe the document
+ * as it was when the row was picked: applying them after the request came
+ * back — as this once did — wrote into whatever had been typed meanwhile,
+ * or threw on a shorter document or a closed editor. When the server
+ * settles on a different title, the link is found again by its text and
+ * corrected; if the request fails it stays as typed and dangles until the
+ * note exists. */
+export function createNoteCompletion(
   query: string,
   area: string | undefined,
 ): Completion {
   return {
     label: `Create "${query}"`,
     detail: "new note",
-    apply: (view: EditorView, _completion, from: number, to: number) => {
+    apply: (view: EditorView, completion, from: number, to: number) => {
+      view.dispatch({
+        ...insertCompletionText(view.state, `${query}]]`, from, to),
+        annotations: pickedCompletion.of(completion),
+      });
       void api
         .createDocument("note", query, undefined, area)
-        .then((doc) => doc.title)
-        .catch(() => query)
-        .then((title) => {
-          view.dispatch({
-            changes: { from, to, insert: `${title}]]` },
-            selection: { anchor: from + title.length + 2 },
-          });
+        .then((doc) => {
+          if (doc.title !== query) relink(view, query, doc.title, from);
+        })
+        .catch(() => {
+          // Offline: the link stays as typed.
         });
     },
   };
+}
+
+/** Rewrites the [[name]] just inserted near `near` to [[title]], if it is
+ * still there and the editor is still open. */
+function relink(view: EditorView, name: string, title: string, near: number) {
+  if (!view.dom.isConnected) return;
+  const at = findLinkNear(view.state.doc.toString(), name, near);
+  if (at === -1) return; // the owner already changed or removed it
+  view.dispatch({
+    changes: { from: at, to: at + name.length, insert: title },
+  });
+}
+
+/**
+ * Where the name inside the `[[name]]` occurrence closest to `near` starts,
+ * or -1 when there is none. The closest, because the same link may appear
+ * elsewhere in the note and only the one just typed should change.
+ */
+export function findLinkNear(text: string, name: string, near: number): number {
+  const link = `[[${name}]]`;
+  let best = -1;
+  for (
+    let at = text.indexOf(link);
+    at !== -1;
+    at = text.indexOf(link, at + 1)
+  ) {
+    if (best === -1 || Math.abs(at + 2 - near) < Math.abs(best - near)) {
+      best = at + 2;
+    }
+  }
+  return best;
 }
 
 /**

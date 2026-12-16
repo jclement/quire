@@ -73,6 +73,14 @@ export function useListNav<T>({
     if (!enabled) return;
     const handlers = {
       move,
+      isActive: () => {
+        const focused = document.activeElement;
+        if (!focused) return false;
+        for (const row of rowsRef.current.values()) {
+          if (row.contains(focused)) return true;
+        }
+        return false;
+      },
       open: () => {
         const { items: current, index: at, onOpen: open } = stateRef.current;
         const item = current[at];

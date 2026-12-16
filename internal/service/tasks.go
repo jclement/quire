@@ -332,12 +332,15 @@ func (s *Service) editTask(id string, edit TaskEdit) (Task, error) {
 	if err != nil {
 		return Task{}, fmt.Errorf("task %s: %w", id, vault.ErrNotFound)
 	}
-	for _, d := range []*string{edit.Due, edit.Defer} {
-		if d != nil && *d != "" {
-			if _, err := time.Parse("2006-01-02", *d); err != nil {
-				return Task{}, fmt.Errorf("invalid date %q (want YYYY-MM-DD)", *d)
-			}
-		}
+	// Dates take the same expressions create_task does ("tomorrow", "fri",
+	// "+3d"), so the line only ever receives an ISO date.
+	due, err := resolveEditDate(edit.Due, "due", s.Now())
+	if err != nil {
+		return Task{}, err
+	}
+	deferDate, err := resolveEditDate(edit.Defer, "defer", s.Now())
+	if err != nil {
+		return Task{}, err
 	}
 
 	f, err := s.Vault.Read(row.DocPath)
@@ -354,11 +357,11 @@ func (s *Service) editTask(id string, edit TaskEdit) (Task, error) {
 	}
 
 	line, cr := splitCR(lines[lineIdx])
-	if edit.Due != nil {
-		line = setMarkerDate(line, "📅", row.Due, *edit.Due)
+	if due != nil {
+		line = setMarkerDate(line, "📅", row.Due, *due)
 	}
-	if edit.Defer != nil {
-		line = setMarkerDate(line, "🛫", row.Defer, *edit.Defer)
+	if deferDate != nil {
+		line = setMarkerDate(line, "🛫", row.Defer, *deferDate)
 	}
 	if edit.Priority != nil {
 		line = setPriority(line, *edit.Priority)
@@ -378,7 +381,10 @@ func (s *Service) editTask(id string, edit TaskEdit) (Task, error) {
 		if strings.TrimSpace(*edit.Text) == "" {
 			return Task{}, fmt.Errorf("%w: task text cannot be empty", ErrValidation)
 		}
-		line = setTaskText(line, row.Text, strings.TrimSpace(*edit.Text))
+		line, err = setTaskText(line, row.Text, strings.TrimSpace(*edit.Text))
+		if err != nil {
+			return Task{}, err
+		}
 	}
 	if edit.WaitingOn != nil && strings.TrimSpace(*edit.WaitingOn) != "" {
 		line = s.waitOn(line, *edit.WaitingOn)
@@ -430,12 +436,29 @@ func setRecur(line, oldSpec, newSpec string) string {
 
 // setTaskText swaps the task's words, keeping every marker in place. The
 // text is matched as the scanner sees it, so markers are never disturbed.
-func setTaskText(line, oldText, newText string) string {
+// When a marker sits between the words ("Call 📅 2026-09-01 Dan"), the text
+// is not one run of the line and there is no edit that keeps the markers
+// where the owner put them; that is refused, where it used to report success
+// and change nothing.
+func setTaskText(line, oldText, newText string) (string, error) {
 	at := strings.Index(line, oldText)
 	if at < 0 {
-		return line
+		return line, fmt.Errorf("%w: this task's words are split by a marker on its line, so they can't be replaced in place — edit the line in its document instead", ErrValidation)
 	}
-	return line[:at] + newText + line[at+len(oldText):]
+	return line[:at] + newText + line[at+len(oldText):], nil
+}
+
+// resolveEditDate turns an edit's date expression into an ISO date. nil
+// (leave the date alone) and "" (remove it) pass through unchanged.
+func resolveEditDate(raw *string, field string, now time.Time) (*string, error) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return raw, nil
+	}
+	resolved, err := ParseWhen(*raw, now)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s date: %s", ErrValidation, field, err)
+	}
+	return &resolved, nil
 }
 
 func setPriority(line string, priority int) string {

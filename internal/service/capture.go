@@ -47,18 +47,14 @@ const captureHeading = "captured"
 func appendUnderHeading(content, heading, line string) string {
 	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
 	start, level := -1, 0
-	inFence := false
+	levels := headingLines(lines)
 	for i, text := range lines {
-		if strings.HasPrefix(strings.TrimSpace(text), "```") || strings.HasPrefix(strings.TrimSpace(text), "~~~") {
-			inFence = !inFence
+		hashes := levels[i]
+		if hashes == 0 {
 			continue
 		}
-		if inFence || !strings.HasPrefix(text, "#") {
-			continue
-		}
-		hashes := len(text) - len(strings.TrimLeft(text, "#"))
-		title := strings.ToLower(strings.TrimSpace(text[hashes:]))
-		if start < 0 && title == heading {
+		_, title, _ := atxHeading(text)
+		if start < 0 && strings.ToLower(title) == heading {
 			start, level = i, hashes
 			continue
 		}

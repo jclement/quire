@@ -1,5 +1,6 @@
 // Full search page. The input is seeded from ?q= and writes back to it
-// (shareable searches); the query grammar (type:meeting tag:x is:task …)
+// (shareable searches) without being reset by its own write
+// (useUrlSeededQuery); the query grammar (type:meeting tag:x is:task …)
 // passes through to the server verbatim. Snippets arrive with literal <mark>
 // tags that we parse ourselves — no HTML injection.
 import { useNavigate } from "@tanstack/react-router";
@@ -19,6 +20,7 @@ import type { SearchMode, SearchResult } from "../api/types.ts";
 import { docHref, DOC_TYPE_INFO } from "../lib/docs.ts";
 import { parseSnippet } from "../lib/snippet.ts";
 import { useDebouncedValue } from "../lib/useDebouncedValue.ts";
+import { useUrlSeededQuery } from "../lib/useUrlSeededQuery.ts";
 import { noAutofill } from "../lib/noAutofill.ts";
 import { useListNav } from "../keys/useListNav.ts";
 import { ErrorState, EmptyState } from "../components/EmptyState.tsx";
@@ -34,7 +36,7 @@ export function SearchPage({
   initialMode?: SearchMode;
 }) {
   const navigate = useNavigate();
-  const [query, setQuery] = useState(initialQuery);
+  const { query, setQuery, markSynced } = useUrlSeededQuery(initialQuery);
   const semanticAvailable = useSemanticEnabled();
   const [mode, setMode] = useState<SearchMode>(initialMode);
   const effectiveMode: SearchMode = semanticAvailable ? mode : "text";
@@ -43,6 +45,7 @@ export function SearchPage({
 
   // Keep ?q= (and ?mode=) in sync so a search survives reload/share.
   useEffect(() => {
+    markSynced(debounced);
     void navigate({
       to: "/search",
       search: {
@@ -51,7 +54,7 @@ export function SearchPage({
       },
       replace: true,
     });
-  }, [debounced, effectiveMode, navigate]);
+  }, [debounced, effectiveMode, navigate, markSynced]);
 
   return (
     <div className="flex flex-col gap-3">

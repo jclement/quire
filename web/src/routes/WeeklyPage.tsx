@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { api, errorMessage } from "../api/client.ts";
-import { useEffectiveArea } from "../api/queries.ts";
+import { useEffectiveArea, useToggleTask } from "../api/queries.ts";
 import type { DocMeta, Document, RecurrenceProblem } from "../api/types.ts";
 import { docHref, DOC_TYPE_INFO, isDocType } from "../lib/docs.ts";
 import { Markdown } from "../components/Markdown.tsx";
@@ -37,6 +37,7 @@ export function WeeklyPage({ week }: { week: string }) {
   const nothing =
     data.completed.length === 0 &&
     data.slipped.length === 0 &&
+    data.due_this_week.length === 0 &&
     data.waiting.length === 0 &&
     data.stalled.length === 0 &&
     data.meetings.length === 0;
@@ -86,6 +87,14 @@ export function WeeklyPage({ week }: { week: string }) {
       {data.slipped.length > 0 ? (
         <Section title="Slipped" count={data.slipped.length}>
           <TaskListFlat tasks={data.slipped} />
+        </Section>
+      ) : null}
+
+      {/* Still on time: due from today to the week's end. Kept apart from
+          Slipped, which is only what is already late. */}
+      {data.due_this_week.length > 0 ? (
+        <Section title="Due this week" count={data.due_this_week.length}>
+          <TaskListFlat tasks={data.due_this_week} />
         </Section>
       ) : null}
 
@@ -247,6 +256,7 @@ function DocList({ docs }: { docs: DocMeta[] }) {
 function WeekNote({ week, note }: { week: string; note: Document | null }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const toggleTask = useToggleTask();
   const start = useMutation({
     meta: { inlineError: true },
     mutationFn: () => api.createWeekly(week),
@@ -272,7 +282,15 @@ function WeekNote({ week, note }: { week: string; note: Document | null }) {
       </h2>
       {note ? (
         <div className="rounded border border-border bg-raised px-4 py-3">
-          <Markdown markdown={note.markdown} />
+          {/* Links and tasks, as on the document page: without them the
+              note's wikilinks rendered as plain text and its checkboxes
+              could not be ticked. */}
+          <Markdown
+            markdown={note.markdown}
+            links={note.links}
+            tasks={note.tasks}
+            onToggleTask={(task) => toggleTask.mutate(task)}
+          />
         </div>
       ) : (
         <button

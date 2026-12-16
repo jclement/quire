@@ -5,6 +5,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { todayISO } from "../lib/dates.ts";
 import { installPrintListeners, printPage } from "../lib/printing.ts";
+import { listMovement } from "./listMovement.ts";
 import { useUi } from "./UiContext.tsx";
 
 /** How long a `g` chord waits for its second key. */
@@ -74,6 +75,11 @@ export function GlobalKeys() {
         listKey();
         return true;
       }
+      const delta = listMovement(event.key, listNavRef.current);
+      if (delta !== null) {
+        listNavRef.current?.move(delta);
+        return true;
+      }
       switch (event.key) {
         case "g":
           chordPending = true;
@@ -96,14 +102,6 @@ export function GlobalKeys() {
           return true;
         case "c":
           setOverlay("capture", true);
-          return true;
-        case "j":
-        case "ArrowDown":
-          listNavRef.current?.move(1);
-          return true;
-        case "k":
-        case "ArrowUp":
-          listNavRef.current?.move(-1);
           return true;
         case "Enter":
           if (!listNavRef.current) return false;

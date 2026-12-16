@@ -3,6 +3,7 @@
 // (DocumentScreen) owns saving. setValue on the ref exists solely for the
 // conflict banner's "take disk" action.
 import { autocompletion } from "@codemirror/autocomplete";
+import { search, searchKeymap } from "@codemirror/search";
 import { history, historyKeymap, defaultKeymap } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
@@ -239,6 +240,10 @@ function buildExtensions(callbacks: CallbacksRef) {
       ],
     }),
     imagePasteHandler,
+    // Find & replace (Mod-f). The browser's own find cannot do this job:
+    // CodeMirror only renders the lines near the viewport, so in a long
+    // note most of the text is not in the page to be found.
+    search({ top: true }),
     EditorView.domEventHandlers({
       blur: () => {
         callbacks.current.onBlur();
@@ -267,7 +272,7 @@ function buildExtensions(callbacks: CallbacksRef) {
       },
       { key: "Mod-l", run: toggleCheckboxOnLine },
     ]),
-    keymap.of([...defaultKeymap, ...historyKeymap]),
+    keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
     placeholder("Write…"),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) {

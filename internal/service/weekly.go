@@ -62,7 +62,7 @@ func (s *Service) WeekReview(label, area string) (WeekPayload, error) {
 	payload := WeekPayload{
 		Week: week.Label, Start: week.Start, End: week.End,
 		Prev: week.Prev, Next: week.Next,
-		Completed: []Task{}, Slipped: []Task{}, Waiting: []Task{}, StaleWaiting: []Task{},
+		Completed: []Task{}, Slipped: []Task{}, DueThisWeek: []Task{}, Waiting: []Task{}, StaleWaiting: []Task{},
 		Stalled: []DocMeta{}, Meetings: []DocMeta{}, Touched: []DocMeta{},
 		Recurrence: []RecurrenceProblem{},
 	}
@@ -77,12 +77,9 @@ func (s *Service) WeekReview(label, area string) (WeekPayload, error) {
 	}
 	payload.Completed = tasksFromRows(completed)
 
-	// Slipped: still open, and its due date fell on or before the week's end.
-	overdue, err := s.Index.OpenTasksDue(week.End, area)
-	if err != nil {
+	if err := s.weekDueTasks(&payload, week, area); err != nil {
 		return payload, err
 	}
-	payload.Slipped = tasksFromRows(overdue)
 
 	waiting, err := s.Index.Tasks(index.ViewWaiting, s.today(), area)
 	if err != nil {
@@ -95,7 +92,7 @@ func (s *Service) WeekReview(label, area string) (WeekPayload, error) {
 	if err != nil {
 		return payload, err
 	}
-	payload.Stalled = metasFromRows(stalled)
+	payload.Stalled = activeProjects(metasFromRows(stalled))
 
 	problems, err := s.RecurrenceProblems()
 	if err != nil {
@@ -118,4 +115,43 @@ func (s *Service) WeekReview(label, area string) (WeekPayload, error) {
 	payload.Touched = metasFromRows(touched)
 
 	return payload, nil
+}
+
+// weekDueTasks splits the week's open, dated work in two. Slipped is what
+// is already late: due before today and no later than the week's end.
+// DueThisWeek is what is still on time: due from today (or the week's
+// start, for a week ahead) through its end. Slipped once took everything
+// due by the week's end, so on a Tuesday it called Friday's work late.
+func (s *Service) weekDueTasks(payload *WeekPayload, week Week, area string) error {
+	today := s.today()
+	yesterday := s.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	overdue, err := s.Index.OpenTasksDue(min(week.End, yesterday), area)
+	if err != nil {
+		return err
+	}
+	payload.Slipped = tasksFromRows(overdue)
+
+	from := max(week.Start, today)
+	if from > week.End {
+		return nil // a past week has nothing left that is still on time
+	}
+	upcoming, err := s.Index.OpenTasksDueBetween(from, week.End, area)
+	if err != nil {
+		return err
+	}
+	payload.DueThisWeek = tasksFromRows(upcoming)
+	return nil
+}
+
+// activeProjects keeps the projects whose status reads as active, aliases
+// and older words included: a planned, held, complete or cancelled project
+// is not expected to have a next action, so it is not stalled.
+func activeProjects(projects []DocMeta) []DocMeta {
+	out := []DocMeta{}
+	for _, project := range projects {
+		if project.Project == nil || project.Project.Status == ProjectActive {
+			out = append(out, project)
+		}
+	}
+	return out
 }

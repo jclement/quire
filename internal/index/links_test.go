@@ -69,6 +69,14 @@ func TestTagsAndDailyNotesBefore(t *testing.T) {
 	if len(one) != 1 {
 		t.Errorf("limit not honoured: %d", len(one))
 	}
+	// MCP list_daily asks "as of today" and must see today's own note.
+	through, err := ix.DailyNotesThrough("2020-02-01", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := paths(through); len(got) != 3 || got[0] != "daily/2020-02-01.md" {
+		t.Errorf("DailyNotesThrough = %v, want today's note first", got)
+	}
 }
 
 func paths(rows []DocRow) []string {

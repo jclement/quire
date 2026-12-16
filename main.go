@@ -390,13 +390,8 @@ func runReindex() error {
 	}
 	// Prove the disposability guarantee the honest way: drop everything and
 	// rebuild from markdown alone.
-	if _, err := svc.Index.DB.Exec("DELETE FROM documents"); err != nil {
+	if err := svc.Index.Clear(); err != nil {
 		return err
-	}
-	for _, table := range []string{"docnames", "links", "tags", "tasks", "task_links", "fts"} {
-		if _, err := svc.Index.DB.Exec("DELETE FROM " + table); err != nil {
-			return err
-		}
 	}
 	start := time.Now()
 	if err := svc.Index.FullScan(); err != nil {

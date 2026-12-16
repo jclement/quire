@@ -119,3 +119,72 @@ func TestWeekReviewComposesTheWeek(t *testing.T) {
 		t.Error("the review should carry the week's note once written")
 	}
 }
+
+// TestWeekReviewSplitsLateFromStillDue: on Tuesday 2026-09-01, Monday's
+// task is late but Thursday's is merely due this week. Slipped used to take
+// everything due by Sunday, calling Thursday's work late on a Tuesday.
+func TestWeekReviewSplitsLateFromStillDue(t *testing.T) {
+	svc := newTestService(t) // now: Tuesday 2026-09-01, in 2026-W36
+	writeVault(t, svc, map[string]string{
+		"notes/work.md": "# Work\n\n- [ ] last month 📅 2026-08-20\n- [ ] monday 📅 2026-08-31\n" +
+			"- [ ] today 📅 2026-09-01\n- [ ] thursday 📅 2026-09-03\n- [ ] next week 📅 2026-09-08\n",
+	})
+
+	week, err := svc.WeekReview("2026-W36", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := taskTextsOf(week.Slipped); got != "last month,monday" {
+		t.Errorf("slipped = %q, want only what is already late", got)
+	}
+	if got := taskTextsOf(week.DueThisWeek); got != "today,thursday" {
+		t.Errorf("due this week = %q", got)
+	}
+
+	// A week that is over has nothing still on time; everything due in it
+	// and still open has slipped.
+	past, err := svc.WeekReview("2026-W35", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := taskTextsOf(past.Slipped); got != "last month" || len(past.DueThisWeek) != 0 {
+		t.Errorf("past week: slipped = %q, due = %v", got, taskTextsOf(past.DueThisWeek))
+	}
+
+	// A week ahead: what falls in it is due then, not late.
+	next, err := svc.WeekReview("2026-W37", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := taskTextsOf(next.DueThisWeek); got != "next week" {
+		t.Errorf("next week: due = %q", got)
+	}
+}
+
+// TestStalledProjectsAreActiveOnes: only a project in flight is expected to
+// have a next action. The status words are the board's, aliases included —
+// the index once filtered on "completed/archived/someday", so a project
+// marked complete (the canonical word) showed up as stalled.
+func TestStalledProjectsAreActiveOnes(t *testing.T) {
+	svc := newTestService(t)
+	writeVault(t, svc, map[string]string{
+		"projects/complete.md":    "---\nstatus: complete\n---\n# Complete\n",
+		"projects/cancelled.md":   "---\nstatus: cancelled\n---\n# Cancelled\n",
+		"projects/hold.md":        "---\nstatus: hold\n---\n# Hold\n",
+		"projects/planned.md":     "---\nstatus: planned\n---\n# Planned\n",
+		"projects/done-alias.md":  "---\nstatus: done\n---\n# Done Alias\n",
+		"projects/in-progress.md": "---\nstatus: in progress\n---\n# In Progress\n",
+		"projects/no-status.md":   "# No Status\n",
+	})
+	week, err := svc.WeekReview("2026-W36", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stalled []string
+	for _, doc := range week.Stalled {
+		stalled = append(stalled, doc.Title)
+	}
+	if got := strings.Join(stalled, ","); !strings.Contains(got, "In Progress") || !strings.Contains(got, "No Status") || len(stalled) != 2 {
+		t.Errorf("stalled = %q, want only In Progress and No Status", got)
+	}
+}
