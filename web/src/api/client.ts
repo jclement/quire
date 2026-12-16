@@ -92,11 +92,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body.data as T;
 }
 
-// enrollQuery renders the optional bootstrap enrollment code as a query
-// fragment, or "" when there is none to send.
-function enrollQuery(code?: string): string {
+// enrollHeaders carries the optional bootstrap enrollment code. It travels
+// in a header, never the URL, so it stays out of proxy and access logs.
+function enrollHeaders(code?: string): Record<string, string> {
   const trimmed = code?.trim();
-  return trimmed ? `?enroll_code=${encodeURIComponent(trimmed)}` : "";
+  return trimmed ? { "X-Quire-Enroll-Code": trimmed } : {};
 }
 
 export function jsonInit(method: string, payload: unknown): RequestInit {
@@ -441,10 +441,10 @@ export const api = {
 
   /** WebAuthn creation options in JSON form; api/auth.ts decodes and calls. */
   authRegisterBegin: (enrollCode?: string) =>
-    request<Record<string, unknown>>(
-      `/api/v1/auth/register/begin${enrollQuery(enrollCode)}`,
-      { method: "POST" },
-    ),
+    request<Record<string, unknown>>("/api/v1/auth/register/begin", {
+      method: "POST",
+      headers: enrollHeaders(enrollCode),
+    }),
 
   authRegisterFinish: (
     name: string,
@@ -452,9 +452,14 @@ export const api = {
     enrollCode?: string,
   ) =>
     request<RegisterFinishResult>(
-      `/api/v1/auth/register/finish?name=${encodeURIComponent(name)}` +
-        enrollQuery(enrollCode).replace("?", "&"),
-      jsonInit("POST", credential),
+      `/api/v1/auth/register/finish?name=${encodeURIComponent(name)}`,
+      {
+        ...jsonInit("POST", credential),
+        headers: {
+          "Content-Type": "application/json",
+          ...enrollHeaders(enrollCode),
+        },
+      },
     ),
 
   authLoginBegin: () =>
