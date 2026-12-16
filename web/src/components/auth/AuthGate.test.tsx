@@ -12,9 +12,9 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AUTH_STATUS_KEY, AuthGate } from "./AuthGate.tsx";
-import { api } from "../../api/client.ts";
+import { api, ApiError } from "../../api/client.ts";
 import type { AuthStatus } from "../../api/types.ts";
 
 /** A client that does not retry, so a rejected query settles immediately. */
@@ -36,6 +36,9 @@ function renderGate(children: React.ReactNode = <div>the app</div>) {
   };
 }
 
+/** What GET /auth/status answers when the server runs without auth. */
+const notFound = () => new ApiError("NOT_FOUND", "not found", 404);
+
 /** Replaces api.authStatus for one test and restores it afterwards. */
 function stubStatus(impl: () => Promise<AuthStatus>) {
   const original = api.authStatus;
@@ -47,10 +50,39 @@ function stubStatus(impl: () => Promise<AuthStatus>) {
 
 describe("AuthGate", () => {
   test("auth disabled (status 404) renders the app untouched", async () => {
-    const restore = stubStatus(() => Promise.reject(new Error("NOT_FOUND")));
+    const restore = stubStatus(() => Promise.reject(notFound()));
     try {
       renderGate();
       await waitFor(() => expect(screen.getByText("the app")).toBeDefined());
+    } finally {
+      restore();
+    }
+  });
+
+  // A phone on a dead connection used to land here as "auth disabled": the
+  // app rendered, every call failed, and the login it needed never came.
+  test("an unreachable server is not auth disabled: it offers a retry", async () => {
+    let online = false;
+    const restore = stubStatus(async () => {
+      if (!online) {
+        throw new ApiError("UNREACHABLE", "The quire server is not reachable.", 0);
+      }
+      return { registered: true, authenticated: false };
+    });
+    try {
+      renderGate();
+      await waitFor(() =>
+        expect(screen.getByText("Can't reach quire")).toBeDefined(),
+      );
+      expect(screen.queryByText("the app")).toBeNull();
+
+      online = true;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /sign in with passkey/i }),
+        ).toBeDefined(),
+      );
     } finally {
       restore();
     }
@@ -116,7 +148,7 @@ describe("AuthGate", () => {
     let fetches = 0;
     const restore = stubStatus(() => {
       fetches += 1;
-      return Promise.reject(new Error("NOT_FOUND"));
+      return Promise.reject(notFound());
     });
     try {
       function SettingsLike() {

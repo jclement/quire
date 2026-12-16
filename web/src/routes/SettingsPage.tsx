@@ -24,7 +24,10 @@ import {
   useTimezone,
   useVisionEnabled,
 } from "../api/queries.ts";
-import { AUTH_STATUS_KEY } from "../components/auth/AuthGate.tsx";
+import {
+  AUTH_STATUS_KEY,
+  isAuthDisabled,
+} from "../components/auth/AuthGate.tsx";
 import { RegisterPanel } from "../components/auth/AuthScreens.tsx";
 import { formatRelativeTime } from "../lib/dates.ts";
 import { docHref } from "../lib/docs.ts";
@@ -68,7 +71,8 @@ export function SettingsPage() {
         <SettingsIcon className="size-4 text-muted" aria-hidden="true" />
         <h1 className="text-lg font-semibold text-heading">Settings</h1>
       </header>
-      {authStatus.isError ? (
+      {/* Only a 404 means auth is off; a failed check (offline) is not. */}
+      {authStatus.isError && isAuthDisabled(authStatus.error) ? (
         <EmptyState
           icon={Fingerprint}
           title="Authentication is not enabled on this server"
