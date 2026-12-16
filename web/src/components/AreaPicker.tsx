@@ -3,9 +3,10 @@
 // Plain buttons with option semantics so it reads as a list to a screen
 // reader and to the tests, and closes on Escape or a click outside.
 import { Check } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { AreaCount } from "../api/types.ts";
 import { AREA_NONE, areaLabel } from "../lib/area.ts";
+import { useKeepInViewport } from "../lib/keepInViewport.ts";
 import { AreaDot } from "./AreaDot.tsx";
 
 interface AreaPickerProps {
@@ -31,6 +32,10 @@ export function AreaPicker({
   onClear,
   onClose,
 }: AreaPickerProps) {
+  // Above the phone's tab bar (z-30), and nudged back on screen when its
+  // trigger is near the right edge.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useKeepInViewport(panelRef);
   // Escape closes from anywhere: focus is usually still on the badge that
   // opened the picker, not inside it, so a listener on the popup alone
   // would leave the click-away layer sitting over the page.
@@ -93,7 +98,8 @@ export function AreaPicker({
             onClose();
           }
         }}
-        className="absolute top-full left-0 z-20 mt-1 w-52 rounded border border-border bg-raised py-1 font-sans shadow-lg"
+        ref={panelRef}
+        className="absolute top-full left-0 z-40 mt-1 w-52 rounded border border-border bg-raised py-1 font-sans shadow-lg"
       >
         <ul role="listbox" aria-multiselectable={multi} aria-label={label}>
           {multi

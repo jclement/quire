@@ -8,6 +8,7 @@ import { useRef } from "react";
 import { useEditTask } from "../api/queries.ts";
 import type { Task } from "../api/types.ts";
 import { noAutofill } from "../lib/noAutofill.ts";
+import { useKeepInViewport } from "../lib/keepInViewport.ts";
 import {
   addDaysISO,
   nextMondayISO,
@@ -44,6 +45,9 @@ export function SnoozePopover({
 }: SnoozePopoverProps) {
   const editTask = useEditTask();
   const inputRef = useRef<HTMLInputElement>(null);
+  // Above the phone's tab bar (z-30), and kept on screen.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useKeepInViewport(panelRef);
 
   const apply = (date: string) => {
     editTask.mutate({ id: task.id, edit: { [field]: date } });
@@ -77,7 +81,8 @@ export function SnoozePopover({
             onClose();
           }
         }}
-        className="absolute top-full right-2 z-20 mt-1 w-48 rounded border border-border bg-raised py-1 shadow-lg"
+        ref={panelRef}
+        className="absolute top-full right-2 z-40 mt-1 w-48 rounded border border-border bg-raised py-1 shadow-lg"
       >
         {chipOptions().map((option) => (
           <button
