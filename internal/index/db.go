@@ -7,6 +7,7 @@ package index
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
 	"runtime"
 
 	"github.com/jclement/quire/internal/vault"
@@ -344,6 +345,44 @@ func recreate(db *sql.DB) error {
 	}
 	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("setting schema version: %w", err)
+	}
+	return nil
+}
+
+// derivedTableRe finds every table the schema creates, so Clear's list is
+// read from the same text that creates them and cannot fall behind it.
+var derivedTableRe = regexp.MustCompile(`(?m)^CREATE (?:VIRTUAL )?TABLE (\w+)`)
+
+// derivedTables lists the tables in schema: everything in index.db that a
+// full scan of the vault rebuilds. The embeddings table is deliberately not
+// among them — it is created by internal/semantic, keyed on content, and
+// survives a rebuild so a reindex does not pay to re-embed the vault.
+func derivedTables() []string {
+	var tables []string
+	for _, match := range derivedTableRe.FindAllStringSubmatch(schema, -1) {
+		tables = append(tables, match[1])
+	}
+	return tables
+}
+
+// Clear empties every table a full scan fills, in one transaction, so a
+// following FullScan rebuilds the index from markdown alone. `quire
+// reindex` once listed the tables by hand and missed the decision tables
+// added later, so every reindex doubled the decision log; reading the list
+// from the schema makes a new table impossible to forget.
+func (ix *Index) Clear() error {
+	tx, err := ix.DB.Begin()
+	if err != nil {
+		return fmt.Errorf("clearing index: %w", err)
+	}
+	defer tx.Rollback()
+	for _, table := range derivedTables() {
+		if _, err := tx.Exec("DELETE FROM " + table); err != nil {
+			return fmt.Errorf("clearing index table %s: %w", table, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("clearing index: %w", err)
 	}
 	return nil
 }
