@@ -3,14 +3,16 @@
 // hairline-ruled, and a sibling column rather than an overlay, so it shortens
 // the content instead of floating over it and the page can never scroll
 // sideways. With neither section worth showing it renders nothing at all and
-// the content column takes the width back.
+// the content column takes the width back. Below lg, where the rail is
+// hidden, DocumentRailCompact puts prep, waiting, open tasks and decisions
+// under the note as sections that fold (the page lists backlinks itself).
 //
 // The outline follows the reader: in read mode via IntersectionObserver over
 // the rendered headings, in edit/split via the editor's top visible line
 // (where clicking scrolls the editor instead of the page).
-import { Gavel, Hourglass, Square } from "lucide-react";
+import { ChevronRight, Gavel, Hourglass, Square } from "lucide-react";
 import { Link as RouterLink } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Decision, DocMeta, SearchResult, Task } from "../api/types.ts";
 import { DOC_TYPE_INFO, docHref, isDocType } from "../lib/docs.ts";
 import { MeetingPrepView } from "./MeetingPrep.tsx";
@@ -140,38 +142,7 @@ export function DocumentRail({
       {owed.length > 0 ? (
         <nav aria-label="Waiting on them">
           <RailHeading>Waiting on them</RailHeading>
-          <ul className="border-l border-border">
-            {owed.map((task) => {
-              const wait = task.waiting_for;
-              return (
-                <li
-                  key={task.id}
-                  className="[contain-intrinsic-size:auto_1.25rem] [content-visibility:auto]"
-                >
-                  <RouterLink
-                    to={docHref(task.doc_path)}
-                    title={`${task.text} — in ${task.doc_title}${wait?.since ? `, waiting since ${wait.since}` : ""}`}
-                    className="-ml-px flex items-start gap-1.5 border-l border-transparent py-0.5 pr-1 pl-2 text-xs leading-snug text-muted hover:border-border hover:text-body"
-                  >
-                    <Hourglass
-                      className="mt-0.5 size-3 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span className="line-clamp-2">
-                      {task.text}
-                      {wait?.days != null ? (
-                        <span
-                          className={`ml-1 font-mono whitespace-nowrap ${wait.stale ? "text-danger" : "text-muted"}`}
-                        >
-                          {wait.days}d
-                        </span>
-                      ) : null}
-                    </span>
-                  </RouterLink>
-                </li>
-              );
-            })}
-          </ul>
+          <OwedList owed={owed} />
         </nav>
       ) : null}
 
@@ -181,33 +152,7 @@ export function DocumentRail({
       {tasks.length > 0 ? (
         <nav aria-label="Open tasks">
           <RailHeading>Open tasks</RailHeading>
-          <ul className="border-l border-border">
-            {tasks.map((task) => (
-              <li
-                key={task.id}
-                className="[contain-intrinsic-size:auto_1.25rem] [content-visibility:auto]"
-              >
-                <RouterLink
-                  to={docHref(task.doc_path)}
-                  title={`${task.text} — in ${task.doc_title}${task.due ? `, due ${task.due}` : ""}`}
-                  className="-ml-px flex items-start gap-1.5 border-l border-transparent py-0.5 pr-1 pl-2 text-xs leading-snug text-muted hover:border-border hover:text-body"
-                >
-                  <Square
-                    className="mt-0.5 size-3 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="line-clamp-2">
-                    {task.text}
-                    {task.due ? (
-                      <span className="ml-1 whitespace-nowrap text-muted">
-                        {task.due.slice(5)}
-                      </span>
-                    ) : null}
-                  </span>
-                </RouterLink>
-              </li>
-            ))}
-          </ul>
+          <OpenTaskList tasks={tasks} />
         </nav>
       ) : null}
 
@@ -216,36 +161,7 @@ export function DocumentRail({
       {decisions.length > 0 ? (
         <nav aria-label="Decisions">
           <RailHeading>Decisions</RailHeading>
-          <ul className="border-l border-border">
-            {decisions.slice(0, MAX_RAIL_DECISIONS).map((decision) => (
-              <li key={`${decision.path}:${decision.line}`}>
-                <RouterLink
-                  to={docHref(decision.path)}
-                  title={`${decision.text} — ${decision.date}, in ${decision.title}`}
-                  className="-ml-px flex items-start gap-1.5 border-l border-transparent py-0.5 pr-1 pl-2 text-xs leading-snug text-muted hover:border-border hover:text-body"
-                >
-                  <Gavel
-                    className="mt-0.5 size-3 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span className="line-clamp-2">
-                    {plainDecisionText(decision.text)}
-                    <span className="ml-1 whitespace-nowrap font-mono text-[10px]">
-                      {decision.date}
-                    </span>
-                  </span>
-                </RouterLink>
-              </li>
-            ))}
-          </ul>
-          {decisions.length > MAX_RAIL_DECISIONS ? (
-            <RouterLink
-              to="/decisions"
-              className="mt-1 block pl-2 text-[11px] text-muted hover:text-accent"
-            >
-              All decisions ({decisions.length})
-            </RouterLink>
-          ) : null}
+          <DecisionList decisions={decisions} />
         </nav>
       ) : null}
 
@@ -375,4 +291,197 @@ function useActiveHeading(
     return current ?? headings[0]?.id ?? null;
   }
   return visibleId ?? headings[0]?.id ?? null;
+}
+
+// ---- Below lg: the same sections under the note ----
+
+interface DocumentRailCompactProps {
+  openTasks?: Task[];
+  waitingOn?: Task[];
+  decisions?: Decision[];
+  prepPath?: string;
+}
+
+/**
+ * The rail's entity sections for a screen too narrow for the rail: folded
+ * sections under the note, each headed with its count. Prep starts open on
+ * a meeting (it is what the page is for in the minute before); the rest
+ * start closed so a long list never buries the note's own end.
+ */
+export function DocumentRailCompact({
+  openTasks = [],
+  waitingOn = [],
+  decisions = [],
+  prepPath,
+}: DocumentRailCompactProps) {
+  const owed = waitingOn ?? [];
+  const owedIds = new Set(owed.map((task) => task.id));
+  const tasks = (openTasks ?? []).filter((task) => !owedIds.has(task.id));
+  if (!prepPath && owed.length === 0 && tasks.length === 0 && decisions.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-8 flex flex-col border-t border-border lg:hidden print:hidden">
+      {prepPath ? (
+        <Fold title="Prep" open>
+          <MeetingPrepView target={{ path: prepPath }} variant="rail" />
+        </Fold>
+      ) : null}
+      {owed.length > 0 ? (
+        <Fold title="Waiting on them" count={owed.length}>
+          <OwedList owed={owed} />
+        </Fold>
+      ) : null}
+      {tasks.length > 0 ? (
+        <Fold title="Open tasks" count={tasks.length}>
+          <OpenTaskList tasks={tasks} />
+        </Fold>
+      ) : null}
+      {decisions.length > 0 ? (
+        <Fold title="Decisions" count={decisions.length}>
+          <DecisionList decisions={decisions} />
+        </Fold>
+      ) : null}
+    </div>
+  );
+}
+
+/** One folding section: a thumb-sized summary row over its list. */
+function Fold({
+  title,
+  count,
+  open = false,
+  children,
+}: {
+  title: string;
+  count?: number;
+  open?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <details open={open} className="group border-b border-border">
+      <summary className="flex h-11 cursor-pointer list-none items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted [&::-webkit-details-marker]:hidden">
+        <ChevronRight
+          className="size-3 transition-transform group-open:rotate-90"
+          aria-hidden="true"
+        />
+        {title}
+        {count !== undefined ? (
+          <span className="font-mono font-normal">{count}</span>
+        ) : null}
+      </summary>
+      <div className="pb-3">{children}</div>
+    </details>
+  );
+}
+
+// ---- Lists shared by the rail and its small-screen form ----
+
+/** What a person or company owes, with how long each has waited. */
+function OwedList({ owed }: { owed: Task[] }) {
+  return (
+    <ul className="border-l border-border">
+      {owed.map((task) => {
+        const wait = task.waiting_for;
+        return (
+          <li
+            key={task.id}
+            className="[contain-intrinsic-size:auto_1.25rem] [content-visibility:auto]"
+          >
+            <RouterLink
+              to={docHref(task.doc_path)}
+              title={`${task.text} — in ${task.doc_title}${wait?.since ? `, waiting since ${wait.since}` : ""}`}
+              className="-ml-px flex items-start gap-1.5 border-l border-transparent py-0.5 pr-1 pl-2 text-xs leading-snug text-muted hover:border-border hover:text-body"
+            >
+              <Hourglass
+                className="mt-0.5 size-3 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="line-clamp-2">
+                {task.text}
+                {wait?.days != null ? (
+                  <span
+                    className={`ml-1 font-mono whitespace-nowrap ${wait.stale ? "text-danger" : "text-muted"}`}
+                  >
+                    {wait.days}d
+                  </span>
+                ) : null}
+              </span>
+            </RouterLink>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Open tasks elsewhere in the vault that name this entity. */
+function OpenTaskList({ tasks }: { tasks: Task[] }) {
+  return (
+    <ul className="border-l border-border">
+      {tasks.map((task) => (
+        <li
+          key={task.id}
+          className="[contain-intrinsic-size:auto_1.25rem] [content-visibility:auto]"
+        >
+          <RouterLink
+            to={docHref(task.doc_path)}
+            title={`${task.text} — in ${task.doc_title}${task.due ? `, due ${task.due}` : ""}`}
+            className="-ml-px flex items-start gap-1.5 border-l border-transparent py-0.5 pr-1 pl-2 text-xs leading-snug text-muted hover:border-border hover:text-body"
+          >
+            <Square
+              className="mt-0.5 size-3 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="line-clamp-2">
+              {task.text}
+              {task.due ? (
+                <span className="ml-1 whitespace-nowrap text-muted">
+                  {task.due.slice(5)}
+                </span>
+              ) : null}
+            </span>
+          </RouterLink>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Decisions about this entity, newest first, capped with a way to the log. */
+function DecisionList({ decisions }: { decisions: Decision[] }) {
+  return (
+    <>
+      <ul className="border-l border-border">
+        {decisions.slice(0, MAX_RAIL_DECISIONS).map((decision) => (
+          <li key={`${decision.path}:${decision.line}`}>
+            <RouterLink
+              to={docHref(decision.path)}
+              title={`${decision.text} — ${decision.date}, in ${decision.title}`}
+              className="-ml-px flex items-start gap-1.5 border-l border-transparent py-0.5 pr-1 pl-2 text-xs leading-snug text-muted hover:border-border hover:text-body"
+            >
+              <Gavel
+                className="mt-0.5 size-3 shrink-0"
+                aria-hidden="true"
+              />
+              <span className="line-clamp-2">
+                {plainDecisionText(decision.text)}
+                <span className="ml-1 whitespace-nowrap font-mono text-[10px]">
+                  {decision.date}
+                </span>
+              </span>
+            </RouterLink>
+          </li>
+        ))}
+      </ul>
+      {decisions.length > MAX_RAIL_DECISIONS ? (
+        <RouterLink
+          to="/decisions"
+          className="mt-1 block pl-2 text-[11px] text-muted hover:text-accent"
+        >
+          All decisions ({decisions.length})
+        </RouterLink>
+      ) : null}
+    </>
+  );
 }

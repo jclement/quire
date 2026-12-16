@@ -273,3 +273,22 @@ test("a quick swipe across the projects board scrolls it, not a card", async ({
   const doc = await (await page.request.get(`/api/v1/documents/${path}`)).json();
   expect(doc.data.frontmatter.status).toBe("active");
 });
+
+test("a person's open tasks are under the note on a phone", async ({ page }) => {
+  const person = await page.request.post("/api/v1/documents", {
+    data: { type: "person", title: "Phone Rail Person", markdown: "# Phone Rail Person\n" },
+  });
+  const path = (await person.json()).data.path as string;
+  await seedTasks(page, "Phone Rail Note", [
+    "phone-rail-task send [[Phone Rail Person]] the deck",
+  ]);
+  await page.goto(`/doc/${path}`);
+  // The rail is hidden below lg; its sections fold under the note instead.
+  const summary = page.locator("summary", { hasText: "Open tasks" });
+  await expect(summary).toBeVisible();
+  expect((await box(page, summary)).height).toBeGreaterThanOrEqual(44);
+  const task = page.getByRole("link", { name: /phone-rail-task/ });
+  await expect(task).toBeHidden();
+  await summary.tap();
+  await expect(task).toBeVisible();
+});

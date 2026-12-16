@@ -59,7 +59,7 @@ import { preferredEditMode, storeEditMode } from "../lib/viewMode.ts";
 import { useEditGesture } from "../lib/editGesture.ts";
 import { findTables } from "../lib/tables.ts";
 import { printPage, registerPrintHook } from "../lib/printing.ts";
-import { DocumentRail } from "./DocumentRail.tsx";
+import { DocumentRail, DocumentRailCompact } from "./DocumentRail.tsx";
 import { EmptyState, ErrorState } from "./EmptyState.tsx";
 import { FrontmatterStrip } from "./FrontmatterStrip.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -489,6 +489,12 @@ function DocumentView({
                   onEditTable={editTable}
                 />
               </div>
+              <DocumentRailCompact
+                openTasks={doc.open_tasks ?? []}
+                waitingOn={doc.waiting_on ?? []}
+                decisions={decisions.data ?? []}
+                prepPath={doc.type === "meeting" ? doc.path : undefined}
+              />
               <Backlinks doc={doc} />
             </>
           ) : (
