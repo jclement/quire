@@ -113,15 +113,16 @@ func TestUpdateDocumentWritesOnlyDocuments(t *testing.T) {
 	svc := newScopeTestService(t)
 	s := agentSession(t, svc)
 	for _, path := range []string{"attachments/x.svg", "notes/page.html", "attachments/2026/note.md", "notes/raw"} {
-		if !toolFails(t, s, "update_document", map[string]any{"path": path, "markdown": "<svg/>"}) {
-			t.Errorf("update_document created %s", path)
+		refused, why := toolRefusal(t, s, "update_document", map[string]any{"path": path, "markdown": "<svg/>", "base_sha256": ""})
+		if !refused || !strings.Contains(why, "update_document only writes") && !strings.Contains(why, "under attachments/") {
+			t.Errorf("update_document %s: refused=%v %q, want the documents-only refusal", path, refused, why)
 		}
 		if svc.Vault.Exists(path) {
 			t.Errorf("%s exists after a refused update_document", path)
 		}
 	}
-	if toolFails(t, s, "update_document", map[string]any{"path": "notes/fine.md", "markdown": "# Fine\n"}) {
-		t.Error("update_document refused an ordinary new note")
+	if refused, why := toolRefusal(t, s, "update_document", map[string]any{"path": "notes/fine.md", "markdown": "# Fine\n", "base_sha256": ""}); refused {
+		t.Errorf("update_document refused an ordinary new note: %s", why)
 	}
 }
 
