@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,7 @@ func TestParseRecur(t *testing.T) {
 		{"every day", 1, "day", false, true},
 		{"whenever", 0, "", false, false},
 		{"every 3 fortnights", 0, "", false, false},
+		{"every 0 days", 0, "", false, false},
 	}
 	for _, tc := range cases {
 		n, unit, whenDone, err := parseRecur(tc.spec)
@@ -28,6 +30,31 @@ func TestParseRecur(t *testing.T) {
 		}
 		if tc.ok && (n != tc.n || unit != tc.unit || whenDone != tc.whenDone) {
 			t.Errorf("%q = (%d, %s, %v)", tc.spec, n, unit, whenDone)
+		}
+	}
+}
+
+// TestAddIntervalClampsToMonthEnd: a monthly task due on the 31st is due
+// on the last day of a shorter month, never spilled into the next one.
+func TestAddIntervalClampsToMonthEnd(t *testing.T) {
+	cases := []struct {
+		day  string
+		n    int
+		unit string
+		want string
+	}{
+		{"2026-01-31", 1, "month", "2026-02-28"},
+		{"2028-01-31", 1, "month", "2028-02-29"}, // leap year
+		{"2026-03-31", 1, "month", "2026-04-30"},
+		{"2026-01-15", 1, "month", "2026-02-15"},
+		{"2026-11-30", 3, "month", "2027-02-28"},
+		{"2028-02-29", 1, "year", "2029-02-28"},
+		{"2026-01-31", 2, "week", "2026-02-14"},
+	}
+	for _, tc := range cases {
+		got, err := addInterval(tc.day, tc.n, tc.unit)
+		if err != nil || got != tc.want {
+			t.Errorf("addInterval(%s, %d %s) = %s, %v; want %s", tc.day, tc.n, tc.unit, got, err, tc.want)
 		}
 	}
 }
@@ -133,10 +160,45 @@ func TestEditTaskSnoozeAndClear(t *testing.T) {
 		t.Errorf("clear rewrite:\n%q", after.Markdown)
 	}
 
-	// Bad date rejected.
-	bad := "friday"
-	if _, err := s.EditTask(task.ID, TaskEdit{Due: &bad}); err == nil {
-		t.Errorf("invalid date accepted")
+	// Natural dates resolve as create_task's do (now is Tuesday 2026-09-01),
+	// so the file only ever holds an ISO date.
+	friday := "fri"
+	task, err = s.EditTask(task.ID, TaskEdit{Due: &friday})
+	if err != nil {
+		t.Fatalf("natural date rejected: %v", err)
+	}
+	if task.Due == nil || *task.Due != "2026-09-04" {
+		t.Errorf("due fri = %v, want 2026-09-04", task.Due)
+	}
+	after, _ = s.GetDocument("notes/t.md")
+	if !strings.Contains(after.Markdown, "📅 2026-09-04") {
+		t.Errorf("natural date written as:\n%q", after.Markdown)
+	}
+
+	// An unreadable date is a validation error (a 400), not a server fault.
+	bad := "whenever"
+	if _, err := s.EditTask(task.ID, TaskEdit{Due: &bad}); !errors.Is(err, ErrValidation) {
+		t.Errorf("invalid date: err = %v, want ErrValidation", err)
+	}
+}
+
+// TestEditTaskTextSplitByMarker: when a marker sits between a task's words
+// its text is not one run of the line, and the edit must say so rather than
+// report success having changed nothing.
+func TestEditTaskTextSplitByMarker(t *testing.T) {
+	s := newTestService(t)
+	original := "- [ ] Call 📅 2026-09-03 the plumber\n"
+	if _, err := s.UpdateDocument("notes/t.md", original, ""); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := s.GetDocument("notes/t.md")
+	text := "Phone the plumber"
+	if _, err := s.EditTask(doc.Tasks[0].ID, TaskEdit{Text: &text}); !errors.Is(err, ErrValidation) {
+		t.Errorf("err = %v, want ErrValidation", err)
+	}
+	after, _ := s.GetDocument("notes/t.md")
+	if after.Markdown != original {
+		t.Errorf("file changed:\n%q", after.Markdown)
 	}
 }
 

@@ -238,8 +238,12 @@ type WeekPayload struct {
 	Note *Document `json:"note"`
 	// Completed is everything finished inside the week, newest first.
 	Completed []Task `json:"completed"`
-	// Slipped is still open and was due before the week ended.
+	// Slipped is still open and already late: due before today, and no
+	// later than the week's end.
 	Slipped []Task `json:"slipped"`
+	// DueThisWeek is still open and not yet late: due from today (or the
+	// week's start, for a future week) through the week's end.
+	DueThisWeek []Task `json:"due_this_week"`
 	// Waiting is delegated work still outstanding.
 	Waiting []Task `json:"waiting"`
 	// StaleWaiting is the part of Waiting that has gone quiet for longer

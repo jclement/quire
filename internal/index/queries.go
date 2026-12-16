@@ -500,6 +500,12 @@ func (ix *Index) OpenTasksDue(day, area string) ([]TaskRow, error) {
 	return ix.queryTasks(taskSelect+" WHERE t.done = 0 AND t.due != '' AND t.due <= ?"+areaWhere+" ORDER BY t.due, t.priority = 0, t.priority", append([]any{day}, areaArgs...)...)
 }
 
+// OpenTasksDueBetween returns open tasks due in [from, to], soonest first.
+func (ix *Index) OpenTasksDueBetween(from, to, area string) ([]TaskRow, error) {
+	areaWhere, areaArgs := areaClause(area)
+	return ix.queryTasks(taskSelect+" WHERE t.done = 0 AND t.due != '' AND t.due >= ? AND t.due <= ?"+areaWhere+" ORDER BY t.due, t.priority = 0, t.priority", append([]any{from, to}, areaArgs...)...)
+}
+
 // TaskAt returns the task on one line of one document. Needed where a task
 // cannot be found by id: two occurrences of a repeating task share their
 // text, so they share a content hash and only the ordinal suffix separates
@@ -595,9 +601,12 @@ func (ix *Index) DuplicateNames() ([]DuplicateName, error) {
 	return out, rows.Err()
 }
 
-// ProjectsWithoutNextAction returns active project documents that no open
-// task belongs to. GTD's most useful single question, and the one a vault
-// of markdown cannot answer by looking.
+// ProjectsWithoutNextAction returns project documents that no open task
+// belongs to, whatever their status. GTD's most useful single question, and
+// the one a vault of markdown cannot answer by looking. Which statuses count
+// as stalled is the caller's: the status vocabulary and its aliases live in
+// the service (projects.go), and a hand-copied list here once named the
+// wrong words and reported finished projects as stalled.
 //
 // A task belongs to a project by sitting in it, by naming it as its
 // project, or by linking to it. Those three are gathered once into the set
@@ -608,8 +617,6 @@ func (ix *Index) ProjectsWithoutNextAction(area string) ([]DocRow, error) {
 	areaWhere, areaArgs := areaClause(area)
 	rows, err := ix.reader().Query(docSelect+`
 		WHERE d.type = 'project'
-		  AND COALESCE(json_extract(d.frontmatter_json, '$.status'), 'active')
-		      NOT IN ('completed', 'archived', 'someday')
 		  AND d.path NOT IN (
 		    SELECT t.doc_path FROM tasks t WHERE t.done = 0
 		    UNION
@@ -703,9 +710,12 @@ func (ix *Index) UnwrittenLinks(limit int) ([]Unwritten, error) {
 // the decision log instead. today anchors the date
 // filters. Returns snippeted hits.
 func (ix *Index) Search(query string, limit int, today string) ([]SearchHit, error) {
-	if limit <= 0 || limit > 100 {
+	// Unset means the UI's page of 50; too many is clamped to the most the
+	// index will return rather than quietly dropped back to the default.
+	if limit <= 0 {
 		limit = 50
 	}
+	limit = min(limit, 100)
 	var terms []string
 	var docType, tag, due, area, after, before string
 	isTask, isDone, isDecision := false, false, false
@@ -1262,13 +1272,26 @@ func (ix *Index) Tags() ([]TagCount, error) {
 }
 
 // DailyNotesBefore returns existing daily notes dated strictly before
-// `date` (YYYY-MM-DD), newest first — the journal view's page of history.
-// Daily paths sort lexically as dates, which is what makes this one query.
+// `date` (YYYY-MM-DD), newest first — the journal view's page of history,
+// where `date` is the oldest day already on screen. Daily paths sort
+// lexically as dates, which is what makes this one query.
 func (ix *Index) DailyNotesBefore(date string, limit int) ([]DocRow, error) {
+	return ix.dailyNotes("<", date, limit)
+}
+
+// DailyNotesThrough is DailyNotesBefore including `date` itself: "the most
+// recent daily notes as of today", which must include today's own note.
+func (ix *Index) DailyNotesThrough(date string, limit int) ([]DocRow, error) {
+	return ix.dailyNotes("<=", date, limit)
+}
+
+// dailyNotes pages daily notes newest first against `date` with the given
+// comparison ("<" or "<="; never caller input).
+func (ix *Index) dailyNotes(comparison, date string, limit int) ([]DocRow, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 30
 	}
-	rows, err := ix.reader().Query(docSelect+` WHERE d.type = 'daily' AND d.path < ? ORDER BY d.path DESC LIMIT ?`,
+	rows, err := ix.reader().Query(docSelect+` WHERE d.type = 'daily' AND d.path `+comparison+` ? ORDER BY d.path DESC LIMIT ?`,
 		"daily/"+date+".md", limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing daily notes: %w", err)

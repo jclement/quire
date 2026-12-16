@@ -471,7 +471,16 @@ func (s *Service) seedFrontmatter(docType vault.DocType, body, area string) []by
 // AppendToDocument adds markdown to the end of a document, or to the end of
 // a named section when given — the safe write for agents and quick capture:
 // existing content is never rewritten, only added to.
+//
+// Appending to today's daily note creates it first (from the daily
+// template), as capture does: "add this to today" should not fail because
+// nothing has opened today yet.
 func (s *Service) AppendToDocument(path, addition, section string) (Document, error) {
+	if path == "daily/"+s.today()+".md" {
+		if _, err := s.EnsureDaily(s.today()); err != nil {
+			return Document{}, err
+		}
+	}
 	return reapplying(s, path, func() (Document, error) { return s.appendToDocument(path, addition, section) })
 }
 
@@ -491,10 +500,13 @@ func (s *Service) appendToDocument(path, addition, section string) (Document, er
 	}
 
 	lines := strings.Split(content, "\n")
+	levels := headingLines(lines)
 	start := -1
 	for i, line := range lines {
-		heading := strings.TrimLeft(line, "# ")
-		if strings.HasPrefix(line, "#") && strings.EqualFold(strings.TrimSpace(heading), strings.TrimSpace(section)) {
+		if levels[i] == 0 {
+			continue
+		}
+		if _, title, _ := atxHeading(line); strings.EqualFold(title, strings.TrimSpace(section)) {
 			start = i
 			break
 		}
@@ -505,7 +517,7 @@ func (s *Service) appendToDocument(path, addition, section string) (Document, er
 	// The section ends at the next heading of any level (or EOF).
 	end := len(lines)
 	for i := start + 1; i < len(lines); i++ {
-		if strings.HasPrefix(lines[i], "#") {
+		if levels[i] > 0 {
 			end = i
 			break
 		}
@@ -692,6 +704,10 @@ func (s *Service) upcomingBirthdays(days int) ([]Birthday, error) {
 		return nil, err
 	}
 	now := s.Now()
+	// Local midnight, not now.Truncate(24h): Truncate rounds to UTC days, so
+	// in the evening west of Greenwich "today" was already tomorrow and a
+	// birthday today was pushed to next year.
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	out := []Birthday{}
 	for _, p := range people {
 		var fm struct {
@@ -706,10 +722,10 @@ func (s *Service) upcomingBirthdays(days int) ([]Birthday, error) {
 			continue
 		}
 		next := time.Date(now.Year(), month, day, 0, 0, 0, 0, now.Location())
-		if next.Before(now.Truncate(24 * time.Hour)) {
+		if next.Before(today) {
 			next = next.AddDate(1, 0, 0)
 		}
-		until := int(next.Sub(now.Truncate(24*time.Hour)).Hours() / 24)
+		until := daysBetween(today, next)
 		if until > days {
 			continue
 		}
@@ -722,6 +738,15 @@ func (s *Service) upcomingBirthdays(days int) ([]Birthday, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].DaysUntil < out[j].DaysUntil })
 	return out, nil
+}
+
+// daysBetween counts calendar days from one local midnight to another. It
+// compares the dates, not the elapsed hours, which a daylight-saving change
+// makes 23 or 25 to the day.
+func daysBetween(from, to time.Time) int {
+	fromDay := time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, time.UTC)
+	toDay := time.Date(to.Year(), to.Month(), to.Day(), 0, 0, 0, 0, time.UTC)
+	return int(toDay.Sub(fromDay).Hours() / 24)
 }
 
 // parseBirthday accepts "YYYY-MM-DD" or "MM-DD".
@@ -756,6 +781,21 @@ func (s *Service) DailyNotesBefore(date string, limit int) ([]Document, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.dailyDocuments(rows), nil
+}
+
+// DailyNotesThrough is DailyNotesBefore including `date`'s own note: MCP
+// list_daily's "recent daily notes", which would be wrong without today.
+func (s *Service) DailyNotesThrough(date string, limit int) ([]Document, error) {
+	rows, err := s.Index.DailyNotesThrough(date, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.dailyDocuments(rows), nil
+}
+
+// dailyDocuments reads each listed daily note in full.
+func (s *Service) dailyDocuments(rows []index.DocRow) []Document {
 	out := make([]Document, 0, len(rows))
 	for _, r := range rows {
 		doc, err := s.GetDocument(r.Path)
@@ -764,5 +804,5 @@ func (s *Service) DailyNotesBefore(date string, limit int) ([]Document, error) {
 		}
 		out = append(out, doc)
 	}
-	return out, nil
+	return out
 }

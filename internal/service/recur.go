@@ -28,6 +28,11 @@ func parseRecur(spec string) (int, string, bool, error) {
 	if m[1] != "" {
 		fmt.Sscanf(m[1], "%d", &n)
 	}
+	// "every 0 days" matches the grammar but means nothing: each completion
+	// would mint its own twin, due the same day, forever.
+	if n < 1 {
+		return 0, "", false, fmt.Errorf("invalid recurrence %q: the interval must be at least 1", spec)
+	}
 	return n, m[2], m[3] != "", nil
 }
 
@@ -42,11 +47,21 @@ func addInterval(day string, n int, unit string) (string, error) {
 	case "week":
 		t = t.AddDate(0, 0, 7*n)
 	case "month":
-		t = t.AddDate(0, n, 0)
+		t = addMonthsClamped(t, n)
 	case "year":
-		t = t.AddDate(n, 0, 0)
+		t = addMonthsClamped(t, 12*n)
 	}
 	return t.Format("2006-01-02"), nil
+}
+
+// addMonthsClamped moves t by n calendar months, landing on the last day of
+// the target month when it is shorter. Go's AddDate normalises instead, so
+// rent due January 31 came back due March 3 (and a February 29 birthday
+// reminder on March 1); a monthly task belongs to its month.
+func addMonthsClamped(t time.Time, n int) time.Time {
+	firstOfTarget := time.Date(t.Year(), t.Month()+time.Month(n), 1, 0, 0, 0, 0, t.Location())
+	lastDay := firstOfTarget.AddDate(0, 1, -1).Day()
+	return time.Date(firstOfTarget.Year(), firstOfTarget.Month(), min(t.Day(), lastDay), 0, 0, 0, 0, t.Location())
 }
 
 // nextOccurrenceLine builds the next instance of a recurring task from its

@@ -137,7 +137,7 @@ func newServer(svc *service.Service, version string, allows func(string) bool, p
 			Description: "The templates available to create_document, each with the document type it shapes and what it is for. Check here before creating a meeting, decision record, 1:1 or incident note — the right template gives the document the headings and frontmatter the owner expects, instead of a blank page."},
 			t.listTemplates)
 		sdk.AddTool(s, &sdk.Tool{Name: "list_daily", Annotations: readOnly,
-			Description: "Recent daily notes, newest first, with their content — the capture spine as a readable run. Use it for 'what was I working on last week', or to gather loose captures for processing; get_daily fetches one specific day."},
+			Description: "Recent daily notes, today's included, newest first, with their content — the capture spine as a readable run. Use it for 'what was I working on last week', or to gather loose captures for processing; get_daily fetches one specific day."},
 			t.listDaily)
 		sdk.AddTool(s, &sdk.Tool{Name: "get_weekly", Annotations: readOnly,
 			Description: "One week's own note (weekly/2026-W36.md), the planning and retro tier above the daily notes. Returns not-found when the week is unwritten — ensure_weekly creates it. For what actually happened in a week, use week_review instead."},
@@ -155,7 +155,7 @@ func newServer(svc *service.Service, version string, allows func(string) bool, p
 			Description: "The weekly review for an ISO week (omit for this one): what was completed inside it, what slipped and is still open, what is still delegated (and stale_waiting: waits past a week, the chase list), which active projects have no open task at all, the meetings held and the documents touched. This is the payload for a Friday retro or a status update — it answers 'what did I actually get done' from the index rather than from memory."},
 			t.weekReview)
 		sdk.AddTool(s, &sdk.Tool{Name: "person_context", Annotations: readOnly,
-			Description: "Everything about a person, project or company in one call: the document, its backlinks (every meeting and note that mentions it), open tasks involving it, and waiting_on — what they owe you, oldest first with how many days each has waited. The right first call before a meeting or a 1:1. Accepts a name or a vault path."},
+			Description: "Everything about a person, project or company in one call: the document, with its backlinks (every meeting and note that mentions it), open_tasks involving it, and waiting_on — what they owe you, oldest first with how many days each has waited — all inside `document`. The right first call before a meeting or a 1:1. Accepts a name or a vault path."},
 			t.personContext)
 	}
 
@@ -265,7 +265,16 @@ func (t *tools) record(tool, path, detail string, err error) {
 
 type searchIn struct {
 	Query string `json:"query" jsonschema:"the search query, e.g. 'type:meeting acme' or 'reporting decisions'"`
-	Limit int    `json:"limit,omitempty" jsonschema:"max results (default 20)"`
+	Limit int    `json:"limit,omitempty" jsonschema:"max results (default 20, at most 100)"`
+}
+
+// searchLimit applies the search tool's documented default and ceiling: an
+// agent asking for 500 gets 100, not the index's smaller fallback.
+func searchLimit(requested int) int {
+	if requested <= 0 {
+		return defaultSearchLimit
+	}
+	return min(requested, maxSearchLimit)
 }
 
 type pathIn struct {
@@ -426,17 +435,25 @@ type searchOut struct {
 	Results []service.SearchResult `json:"results"`
 }
 
+// personContextOut is the document alone: it already carries the
+// rollups (open_tasks, waiting_on — what this person or company owes,
+// oldest first). They were once repeated at the top level as well, which
+// sent every task to the agent twice.
 type personContextOut struct {
-	Document  service.Document `json:"document"`
-	OpenTasks []service.Task   `json:"open_tasks"`
-	// WaitingOn is what this person or company owes, oldest first.
-	WaitingOn []service.Task `json:"waiting_on"`
+	Document service.Document `json:"document"`
 }
 
 // ---- handlers ----
 
+// Search result limits for agents: a page that fits comfortably in context
+// by default, and never more than the index will return.
+const (
+	defaultSearchLimit = 20
+	maxSearchLimit     = 100
+)
+
 func (t *tools) search(_ context.Context, _ *sdk.CallToolRequest, in searchIn) (*sdk.CallToolResult, searchOut, error) {
-	hits, err := t.svc.Search(in.Query, in.Limit)
+	hits, err := t.svc.Search(in.Query, searchLimit(in.Limit))
 	if err != nil {
 		return nil, searchOut{}, err
 	}
@@ -608,7 +625,7 @@ func (t *tools) listDaily(_ context.Context, _ *sdk.CallToolRequest, in dailyLis
 	if limit <= 0 {
 		limit = 14
 	}
-	docs, err := t.svc.DailyNotesBefore(t.svc.Today2006(), limit)
+	docs, err := t.svc.DailyNotesThrough(t.svc.Today2006(), limit)
 	return nil, dailyListOut{Daily: docs}, err
 }
 
@@ -751,9 +768,7 @@ func (t *tools) personContext(_ context.Context, _ *sdk.CallToolRequest, in pers
 	if err != nil {
 		return nil, personContextOut{}, err
 	}
-	// The document already carries both rollups, aged; they are lifted to
-	// the top level because that is where an agent looks.
-	return nil, personContextOut{Document: doc, OpenTasks: doc.OpenTasks, WaitingOn: doc.WaitingOn}, nil
+	return nil, personContextOut{Document: doc}, nil
 }
 
 func (t *tools) taskToNote(_ context.Context, _ *sdk.CallToolRequest, in taskToNoteIn) (*sdk.CallToolResult, service.Document, error) {

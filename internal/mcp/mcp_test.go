@@ -99,8 +99,14 @@ func TestAgentWorkflow(t *testing.T) {
 	if doc["path"] != "people/sarah-chen.md" {
 		t.Errorf("resolved doc = %v", doc["path"])
 	}
-	if len(pc["open_tasks"].([]any)) != 1 {
-		t.Errorf("open_tasks = %v", pc["open_tasks"])
+	if len(doc["open_tasks"].([]any)) != 1 {
+		t.Errorf("open_tasks = %v", doc["open_tasks"])
+	}
+	// Each rollup is sent once, inside the document, not repeated beside it.
+	for _, key := range []string{"open_tasks", "waiting_on"} {
+		if _, repeated := pc[key]; repeated {
+			t.Errorf("person_context repeats %s at the top level", key)
+		}
 	}
 	if len(doc["backlinks"].([]any)) != 1 {
 		t.Errorf("backlinks = %v", doc["backlinks"])
@@ -343,9 +349,9 @@ func TestWaitingOnAndPersonContext(t *testing.T) {
 	}
 
 	pc := call(t, s, "person_context", map[string]any{"name": "Frances Bagley"})
-	owed, _ := pc["waiting_on"].([]any)
+	owed, _ := pc["document"].(map[string]any)["waiting_on"].([]any)
 	if len(owed) != 1 {
-		t.Fatalf("waiting_on = %v", pc["waiting_on"])
+		t.Fatalf("waiting_on = %v", owed)
 	}
 	age := owed[0].(map[string]any)["waiting_for"].(map[string]any)
 	if age["days"] != float64(0) || age["stale"] != false {

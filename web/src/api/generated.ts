@@ -344,9 +344,15 @@ export interface WeekPayload {
    */
   completed: Task[];
   /**
-   * Slipped is still open and was due before the week ended.
+   * Slipped is still open and already late: due before today, and no
+   * later than the week's end.
    */
   slipped: Task[];
+  /**
+   * DueThisWeek is still open and not yet late: due from today (or the
+   * week's start, for a future week) through the week's end.
+   */
+  due_this_week: Task[];
   /**
    * Waiting is delegated work still outstanding.
    */
