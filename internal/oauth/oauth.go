@@ -17,6 +17,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -42,20 +43,47 @@ type Server struct {
 	// advertised endpoint URL is built from it.
 	issuer string
 
-	// In-flight consent nonces (CSRF): the GET mints one, the POST burns it.
-	mu     sync.Mutex
-	nonces map[string]time.Time
+	// TrustedProxies are the peers whose forwarding headers identify the
+	// client for rate limiting (see auth.ClientIP).
+	TrustedProxies []netip.Prefix
+
+	// In-flight consents, keyed by the form's nonce: the GET validates the
+	// request and parks it here, and the POST acts on exactly what was
+	// validated and shown. The form carries only the nonce, so nothing the
+	// owner approves can be edited between the page and the click.
+	mu       sync.Mutex
+	consents map[string]pendingConsent
 }
+
+// pendingConsent is an authorize request awaiting the owner's decision.
+type pendingConsent struct {
+	request authorizeRequest
+	minted  time.Time
+}
+
+// consentTTL is how long a consent form stays answerable.
+const consentTTL = 10 * time.Minute
+
+// Rate limits for the unauthenticated endpoints, per client address.
+// Registration is rare (once per connector) and is what the DCR cap
+// protects, so it gets a small budget; token and revoke see a refresh per
+// connector per hour, and a generous budget keeps several connectors on
+// one network clear of it.
+const (
+	oauthRateWindow    = 5 * time.Minute
+	registerRateBudget = 10
+	tokenRateBudget    = 60
+)
 
 // New builds the authorization server. issuer must be the public origin
 // clients reach quire at — RFC 8414 requires every advertised endpoint to
 // share it, so a wrong value makes discovery fail rather than degrade.
 func New(store *auth.Store, issuer string, isOwner func(r *http.Request) bool) *Server {
 	return &Server{
-		Store:   store,
-		IsOwner: isOwner,
-		issuer:  strings.TrimRight(issuer, "/"),
-		nonces:  map[string]time.Time{},
+		Store:    store,
+		IsOwner:  isOwner,
+		issuer:   strings.TrimRight(issuer, "/"),
+		consents: map[string]pendingConsent{},
 	}
 }
 
@@ -64,14 +92,29 @@ func (s *Server) Issuer() string { return s.issuer }
 
 // Routes registers all OAuth endpoints.
 func (s *Server) Routes(mux *http.ServeMux) {
+	register := auth.NewRateLimiter(oauthRateWindow, registerRateBudget)
+	tokens := auth.NewRateLimiter(oauthRateWindow, tokenRateBudget)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.handleASMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.handleResourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.handleResourceMetadata)
-	mux.HandleFunc("POST /oauth/register", s.handleRegister)
+	mux.HandleFunc("POST /oauth/register", s.limited(register, s.handleRegister))
 	mux.HandleFunc("GET /oauth/authorize", s.handleAuthorizeForm)
 	mux.HandleFunc("POST /oauth/authorize", s.handleAuthorizeDecision)
-	mux.HandleFunc("POST /oauth/token", s.handleToken)
-	mux.HandleFunc("POST /oauth/revoke", s.handleRevoke)
+	mux.HandleFunc("POST /oauth/token", s.limited(tokens, s.handleToken))
+	mux.HandleFunc("POST /oauth/revoke", s.limited(tokens, s.handleRevoke))
+}
+
+// limited answers 429 once the caller's address has spent rl's budget.
+func (s *Server) limited(rl *auth.RateLimiter, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !rl.Allow(auth.ClientIP(r, s.TrustedProxies)) {
+			w.Header().Set("Retry-After", "300")
+			w.Header().Set("Cache-Control", "no-store")
+			oauthError(w, http.StatusTooManyRequests, "slow_down", "too many requests — try again in a few minutes")
+			return
+		}
+		next(w, r)
+	}
 }
 
 // WWWAuthenticate is the challenge value a 401 from /mcp must carry — it is
@@ -141,22 +184,34 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// unsafeRedirectSchemes can never be a redirect target: each one runs or
+// reads something in the browser instead of handing the code to an app.
+// The consent POST answers with a Location header, and a javascript: or
+// data: target there is script in whatever page follows it.
+var unsafeRedirectSchemes = map[string]bool{
+	"javascript": true, "data": true, "vbscript": true, "file": true,
+	"blob": true, "about": true, "filesystem": true,
+}
+
 // validRedirectURI: https for web clients; loopback http and custom schemes
-// for native apps (OAuth 2.1 §8.4).
+// for native apps (OAuth 2.1 §8.4). Never a fragment (RFC 6749 §3.1.2: the
+// code goes in the query, and a fragment would be carried along with it).
 func validRedirectURI(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" {
+	if err != nil || u.Scheme == "" || strings.Contains(raw, "#") {
 		return false
 	}
-	switch u.Scheme {
-	case "https":
+	scheme := strings.ToLower(u.Scheme)
+	switch {
+	case scheme == "https":
 		return u.Host != ""
-	case "http":
-		host := u.Hostname()
-		return host == "localhost" || host == "127.0.0.1" || host == "::1"
+	case scheme == "http":
+		return auth.IsLoopbackHost(u.Hostname())
+	case unsafeRedirectSchemes[scheme]:
+		return false
 	default:
 		// Custom scheme (com.example.app:/callback) — native clients.
-		return !strings.Contains(u.Scheme, " ")
+		return true
 	}
 }
 
@@ -181,6 +236,11 @@ func (s *Server) parseAuthorize(r *http.Request) (authorizeRequest, string) {
 	redirectURI := q.Get("redirect_uri")
 	if !client.AllowsRedirect(redirectURI) {
 		return authorizeRequest{}, "redirect_uri is not registered for this client"
+	}
+	// Checked again here, not only at registration: a client registered
+	// before the rules tightened may hold a redirect they now refuse.
+	if !validRedirectURI(redirectURI) {
+		return authorizeRequest{}, "redirect_uri is not an allowed redirect target"
 	}
 	if q.Get("response_type") != "code" {
 		return authorizeRequest{}, "response_type must be code"
@@ -220,29 +280,36 @@ func (s *Server) handleAuthorizeForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	nonce := s.mintNonce()
+	nonce := s.parkConsent(req)
 	body := fmt.Sprintf(`
 	  <p><strong>%s</strong> is asking to connect to your quire.</p>
 	  <p>It will be able to act with these scopes: <code>%s</code>.</p>
+	  <p>Approving sends you back to <code>%s</code>.</p>
 	  <form method="post" action="/oauth/authorize">
 	    <input type="hidden" name="nonce" value="%s">
-	    <input type="hidden" name="client_id" value="%s">
-	    <input type="hidden" name="redirect_uri" value="%s">
-	    <input type="hidden" name="state" value="%s">
-	    <input type="hidden" name="code_challenge" value="%s">
-	    <input type="hidden" name="scope" value="%s">
 	    <button name="decision" value="approve" class="approve">Approve</button>
 	    <button name="decision" value="deny" class="deny">Deny</button>
 	  </form>`,
 		template.HTMLEscapeString(displayName(req.client)),
 		template.HTMLEscapeString(req.scopes),
-		nonce,
-		template.HTMLEscapeString(req.client.ID),
-		template.HTMLEscapeString(req.redirectURI),
-		template.HTMLEscapeString(req.state),
-		template.HTMLEscapeString(req.challenge),
-		template.HTMLEscapeString(req.scopes))
+		template.HTMLEscapeString(redirectDisplay(req.redirectURI)),
+		nonce)
 	renderPage(w, http.StatusOK, "Authorize "+displayName(req.client), template.HTML(body))
+}
+
+// redirectDisplay is how the consent page names where approval leads: the
+// host for web clients (the client's own name is whatever it registered,
+// so the host is the part the owner can actually check), the scheme for
+// native apps.
+func redirectDisplay(redirectURI string) string {
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		return redirectURI
+	}
+	if u.Host != "" {
+		return u.Host
+	}
+	return u.Scheme + ":"
 }
 
 func (s *Server) handleAuthorizeDecision(w http.ResponseWriter, r *http.Request) {
@@ -250,25 +317,30 @@ func (s *Server) handleAuthorizeDecision(w http.ResponseWriter, r *http.Request)
 		renderPage(w, http.StatusForbidden, "Not authorized", `<p>Only the vault owner can approve this.</p>`)
 		return
 	}
-	if err := r.ParseForm(); err != nil || !s.burnNonce(r.PostFormValue("nonce")) {
+	if err := r.ParseForm(); err != nil {
+		renderPage(w, http.StatusBadRequest, "Can't authorize", `<p>Invalid form.</p>`)
+		return
+	}
+	req, ok := s.takeConsent(r.PostFormValue("nonce"))
+	if !ok {
 		renderPage(w, http.StatusBadRequest, "Expired", `<p>This consent form expired — start the authorization again.</p>`)
 		return
 	}
-
-	client, err := s.Store.GetOAuthClient(r.PostFormValue("client_id"))
-	redirectURI := r.PostFormValue("redirect_uri")
-	if err != nil || !client.AllowsRedirect(redirectURI) {
+	// Re-read the client: it may have been disconnected since the form was
+	// shown, and its redirects are what the code may be sent to.
+	client, err := s.Store.GetOAuthClient(req.client.ID)
+	if err != nil || !client.AllowsRedirect(req.redirectURI) {
 		renderPage(w, http.StatusBadRequest, "Can't authorize", `<p>Invalid client or redirect.</p>`)
 		return
 	}
-	target, err := url.Parse(redirectURI)
+	target, err := url.Parse(req.redirectURI)
 	if err != nil {
 		renderPage(w, http.StatusBadRequest, "Can't authorize", `<p>Invalid redirect.</p>`)
 		return
 	}
 	q := target.Query()
-	if state := r.PostFormValue("state"); state != "" {
-		q.Set("state", state)
+	if req.state != "" {
+		q.Set("state", req.state)
 	}
 
 	if r.PostFormValue("decision") != "approve" {
@@ -278,7 +350,7 @@ func (s *Server) handleAuthorizeDecision(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	code, err := s.Store.MintOAuthCode(client.ID, redirectURI, r.PostFormValue("code_challenge"), r.PostFormValue("scope"))
+	code, err := s.Store.MintOAuthCode(client.ID, req.redirectURI, req.challenge, req.scopes)
 	if err != nil {
 		slog.Error("minting oauth code", "err", err)
 		renderPage(w, http.StatusInternalServerError, "Error", `<p>Something went wrong — try again.</p>`)
@@ -292,6 +364,10 @@ func (s *Server) handleAuthorizeDecision(w http.ResponseWriter, r *http.Request)
 // ---- token ----
 
 func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
+	// Every answer here may carry credentials (RFC 6749 §5.1): nothing
+	// between quire and the client may keep a copy.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
 	if err := r.ParseForm(); err != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
 		return
@@ -311,7 +387,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		}
 		pair, err = s.Store.MintOAuthTokens(r.PostFormValue("client_id"), scopes)
 	case "refresh_token":
-		pair, err = s.Store.RotateOAuthTokens(r.PostFormValue("refresh_token"))
+		pair, err = s.Store.RotateOAuthTokens(r.PostFormValue("refresh_token"), r.PostFormValue("client_id"))
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "use authorization_code or refresh_token")
 		return
@@ -338,29 +414,36 @@ func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK) // RFC 7009: 200 even for unknown tokens
 }
 
-// ---- consent nonces ----
+// ---- pending consents ----
 
-func (s *Server) mintNonce() string {
+// parkConsent stores a validated authorize request and returns the nonce
+// the consent form posts back.
+func (s *Server) parkConsent(req authorizeRequest) string {
 	raw := make([]byte, 16)
 	_, _ = rand.Read(raw)
 	nonce := hex.EncodeToString(raw)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for n, t := range s.nonces {
-		if time.Since(t) > 10*time.Minute {
-			delete(s.nonces, n)
+	for n, pending := range s.consents {
+		if time.Since(pending.minted) > consentTTL {
+			delete(s.consents, n)
 		}
 	}
-	s.nonces[nonce] = time.Now()
+	s.consents[nonce] = pendingConsent{request: req, minted: time.Now()}
 	return nonce
 }
 
-func (s *Server) burnNonce(nonce string) bool {
+// takeConsent removes and returns the request parked under nonce, if it is
+// still live. Single use: a second POST of the same form finds nothing.
+func (s *Server) takeConsent(nonce string) (authorizeRequest, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	t, ok := s.nonces[nonce]
-	delete(s.nonces, nonce)
-	return ok && time.Since(t) <= 10*time.Minute
+	pending, ok := s.consents[nonce]
+	delete(s.consents, nonce)
+	if !ok || time.Since(pending.minted) > consentTTL {
+		return authorizeRequest{}, false
+	}
+	return pending.request, true
 }
 
 // ---- helpers ----

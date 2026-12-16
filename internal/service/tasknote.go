@@ -106,7 +106,7 @@ func (s *Service) TaskToNote(id, title, area string) (Document, error) {
 		// Undo the half that landed: a note nobody links to, with the task
 		// still in the inbox, is a duplicate in waiting. Only while it is
 		// untouched — if someone has already written in it, it is theirs.
-		if derr := s.Vault.DeleteIfUnchanged(note.Path, note.SHA256); derr == nil {
+		if derr := s.vaultDeleteIfUnchanged(note.Path, note.SHA256); derr == nil {
 			_ = s.Index.Remove(note.Path)
 		}
 		return Document{}, err

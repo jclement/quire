@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Server) handleListAreas(w http.ResponseWriter, r *http.Request) {
-	areas, err := s.Service.Areas()
+	areas, err := s.svc(r).Areas()
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -27,7 +27,7 @@ func (s *Server) handleSetAreas(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	if err := s.Service.SetAreas(body.Areas); err != nil {
+	if err := s.svc(r).SetAreas(body.Areas); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -35,7 +35,7 @@ func (s *Server) handleSetAreas(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
-	templates, err := s.Service.Templates()
+	templates, err := s.svc(r).Templates()
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -47,7 +47,7 @@ func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
 // skipping any that already exist. Explicitly requested, never automatic:
 // quire does not drop files into a vault unasked.
 func (s *Server) handleInstallStarterTemplates(w http.ResponseWriter, r *http.Request) {
-	written, err := s.Service.InstallStarterTemplates()
+	written, err := s.svc(r).InstallStarterTemplates()
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -56,7 +56,7 @@ func (s *Server) handleInstallStarterTemplates(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
-	tags, err := s.Service.Tags()
+	tags, err := s.svc(r).Tags()
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -69,10 +69,10 @@ func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListDaily(w http.ResponseWriter, r *http.Request) {
 	before := r.URL.Query().Get("before")
 	if before == "" {
-		before = s.Service.Now().Format("2006-01-02")
+		before = s.svc(r).Now().Format("2006-01-02")
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	docs, err := s.Service.DailyNotesBefore(before, limit)
+	docs, err := s.svc(r).DailyNotesBefore(before, limit)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -99,8 +99,8 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 
 // ---- time zone ----
 
-func (s *Server) handleGetTimezone(w http.ResponseWriter, _ *http.Request) {
-	writeData(w, http.StatusOK, s.Service.Timezone())
+func (s *Server) handleGetTimezone(w http.ResponseWriter, r *http.Request) {
+	writeData(w, http.StatusOK, s.svc(r).Timezone())
 }
 
 func (s *Server) handleSetTimezone(w http.ResponseWriter, r *http.Request) {
@@ -110,17 +110,17 @@ func (s *Server) handleSetTimezone(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	if err := s.Service.SetTimezone(body.Timezone); err != nil {
+	if err := s.svc(r).SetTimezone(body.Timezone); err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	writeData(w, http.StatusOK, s.Service.Timezone())
+	writeData(w, http.StatusOK, s.svc(r).Timezone())
 }
 
 // handleListUnwritten: names the vault refers to that have no document yet.
 func (s *Server) handleListUnwritten(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	links, err := s.Service.UnwrittenLinks(limit)
+	links, err := s.svc(r).UnwrittenLinks(limit)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -131,7 +131,7 @@ func (s *Server) handleListUnwritten(w http.ResponseWriter, r *http.Request) {
 // ---- weekly ----
 
 func (s *Server) handleWeekReview(w http.ResponseWriter, r *http.Request) {
-	payload, err := s.Service.WeekReview(r.PathValue("week"), r.URL.Query().Get("area"))
+	payload, err := s.svc(r).WeekReview(r.PathValue("week"), r.URL.Query().Get("area"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -140,7 +140,7 @@ func (s *Server) handleWeekReview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEnsureWeekly(w http.ResponseWriter, r *http.Request) {
-	doc, err := s.Service.EnsureWeekly(r.PathValue("week"))
+	doc, err := s.svc(r).EnsureWeekly(r.PathValue("week"))
 	if err != nil {
 		writeServiceError(w, err)
 		return

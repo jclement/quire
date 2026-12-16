@@ -148,6 +148,11 @@ func runServe() error {
 	// Calendar feeds are subscribed in Settings, so the fetcher always runs;
 	// with no feeds it does nothing. The URLs are secrets: 0600, own file.
 	svc.Feeds = calendar.NewFetcher(calendar.OpenStore(filepath.Join(cfg.StateDir(), "calendar-feeds.json")))
+	if cfg.AuthMode == config.AuthNone {
+		// Loopback-only: whoever can add a feed is already on this machine,
+		// so the private-address guard protects nothing (see safeclient.go).
+		svc.Feeds.AllowPrivateAddresses()
+	}
 	go svc.Feeds.Run(ctx)
 
 	// Git-backed vault: every index change pokes the debounced committer.
@@ -212,7 +217,7 @@ func runServe() error {
 	}
 	mux := http.NewServeMux()
 	apiServer.Routes(mux)
-	mcpHandler := mcp.Handler(svc, version, authStore)
+	mcpHandler := mcp.Handler(svc, version, authStore, mcp.HostPolicy{BaseURL: cfg.BaseURL, TrustedProxies: cfg.TrustedProxies})
 	mux.Handle("/mcp", mcpHandler)
 	shares.Routes(mux)
 	mux.Handle("/", webui.Handler())
@@ -230,6 +235,7 @@ func runServe() error {
 		return cfg.AuthMode == config.AuthNone
 	}
 	oauthServer := oauth.New(authStore, cfg.BaseURL, isOwner)
+	oauthServer.TrustedProxies = cfg.TrustedProxies
 	oauthServer.Routes(mux)
 
 	if cfg.AuthMode == config.AuthNone {
@@ -285,13 +291,15 @@ func runServe() error {
 		}
 		// An un-bootstrapped instance is claimable by whoever reaches it
 		// first, so gate the first registration behind a code only someone
-		// with server access can read. Loopback listeners skip it: there is
-		// no remote to race.
+		// with server access can read. Always, not just on a public
+		// listener: the usual deployment binds loopback behind a proxy or
+		// tunnel, where the listener address says nothing about who can
+		// reach it. The cost is one copy from the log, once per vault.
 		count, err := authStore.PasskeyCount()
 		if err != nil {
 			return err
 		}
-		if count == 0 && !config.IsLoopback(cfg.Addr) {
+		if count == 0 {
 			code, err := auth.NewEnrollCode()
 			if err != nil {
 				return err
@@ -317,7 +325,16 @@ func runServe() error {
 
 	scheduleDigest(ctx, cfg, svc)
 
-	server := &http.Server{Addr: cfg.Addr, Handler: securityHeaders(authStore.Middleware(cfg.AuthMode, oauthServer.WWWAuthenticate(), mux))}
+	server := &http.Server{
+		Addr:    cfg.Addr,
+		Handler: securityHeaders(authStore.Middleware(cfg.AuthMode, oauthServer.WWWAuthenticate(), mux)),
+		// Headers must arrive promptly, or a client trickling them in can
+		// hold a connection (and a goroutine) open indefinitely. No overall
+		// read/write timeout: uploads are large and the events stream is
+		// long-lived by design.
+		ReadHeaderTimeout: serverReadHeaderTimeout,
+		IdleTimeout:       serverIdleTimeout,
+	}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -334,6 +351,12 @@ func runServe() error {
 	}
 	return nil
 }
+
+// Connection timeouts for the HTTP server (see where it is built).
+const (
+	serverReadHeaderTimeout = 10 * time.Second
+	serverIdleTimeout       = 2 * time.Minute
+)
 
 // backfillStartDelay lets startup, the initial index sync and the first
 // requests finish before the backfill starts spending on a model.

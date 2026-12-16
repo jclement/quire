@@ -148,11 +148,24 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": errorBody{Code: code, Message: message}})
 }
 
+// svc is the service as the caller of r may use it: the owner in person
+// gets the service itself, and anyone else — a delegated caller (an API
+// token or OAuth client), or a request that never passed the auth
+// middleware — a view that refuses owner-only paths such as AGENTS.md.
+func (s *Server) svc(r *http.Request) *service.Service {
+	if principal, ok := auth.PrincipalFrom(r); ok && principal.IsOwner() {
+		return s.Service
+	}
+	return s.Service.RestrictedToVault()
+}
+
 // writeServiceError maps the service layer's sentinel errors onto HTTP
 // semantics; anything unrecognized is a 500 with a generic message (never
 // leak internals).
 func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, service.ErrOwnerOnly):
+		writeError(w, http.StatusForbidden, "FORBIDDEN", service.ErrOwnerOnly.Error())
 	case errors.Is(err, service.ErrValidation):
 		// A caller mistake, and the message is written for the caller, so
 		// pass it through rather than hiding it behind a generic 400.

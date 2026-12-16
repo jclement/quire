@@ -24,6 +24,7 @@ func TestCalendarToolsOverTheWire(t *testing.T) {
 	}))
 	t.Cleanup(feed.Close)
 	svc.Feeds = calendar.NewFetcher(calendar.OpenStore(filepath.Join(t.TempDir(), "feeds.json")))
+	svc.Feeds.AllowPrivateAddresses() // the feed is an httptest server on loopback
 	if _, err := svc.AddCalendarFeed(context.Background(), feed.URL+"/x.ics"); err != nil {
 		t.Fatal(err)
 	}

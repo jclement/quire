@@ -1,8 +1,11 @@
 package service
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/goccy/go-yaml"
 )
 
 // Linking must be surgical: only the touched key's line changes, and every
@@ -125,5 +128,33 @@ func TestLinkAndUnlinkEntity(t *testing.T) {
 	}
 	if strings.Contains(doc.Markdown, "people:") {
 		t.Errorf("empty list should remove the key:\n%s", doc.Markdown)
+	}
+}
+
+// TestQuoteYAMLStringRoundTrips: every value written into frontmatter must
+// read back as the same string. The old quoting left backslashes and
+// newlines raw — "foo\" became the unterminated "foo\", and a newline in an
+// invite's title or UID started a new key — and wrote "yes" or "null" bare.
+func TestQuoteYAMLStringRoundTrips(t *testing.T) {
+	for _, value := range []string{
+		"plain", "Sarah Chen", "[[Sarah Chen]]", `C:\path\`, `say "hi"`, "two\nlines",
+		"injected\nstatus: complete", "tab\there", "cr\rhere", "yes", "No", "null", "~",
+		"- dash", "? q", "trailing ", " leading", "a: b", "#tag", "bell\a", "café",
+	} {
+		quoted := quoteYAMLString(value)
+		if strings.ContainsAny(quoted, "\n\r") {
+			t.Errorf("quoteYAMLString(%q) = %q spans lines", value, quoted)
+		}
+		var parsed map[string]any
+		if err := yaml.Unmarshal([]byte("key: "+quoted+"\n"), &parsed); err != nil {
+			t.Errorf("quoteYAMLString(%q) = %q does not parse: %v", value, quoted, err)
+			continue
+		}
+		if len(parsed) != 1 {
+			t.Errorf("quoteYAMLString(%q) = %q injected keys: %v", value, quoted, parsed)
+		}
+		if got := fmt.Sprint(parsed["key"]); got != value {
+			t.Errorf("quoteYAMLString(%q) = %q reads back as %q", value, quoted, got)
+		}
 	}
 }

@@ -2,17 +2,26 @@
 // Everything here obeys the fidelity rules in DESIGN.md: atomic writes,
 // compare-and-swap on content hash, and never touching bytes an operation
 // didn't semantically change.
+//
+// Every file operation goes through an os.Root on the vault directory, so
+// it cannot leave the vault: ValidatePath stops "../" in a path, and the
+// root stops a symlink inside the vault (from a git pull, an unpacked
+// archive, a sync tool) that points outside it. Symlinks that stay inside
+// the vault keep working.
 package vault
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,7 +33,28 @@ type Vault struct {
 	// same base could both pass, and the second silently clobbered the
 	// first.
 	writes PathLocks
+
+	// root confines file operations to Dir; opened on first use (see
+	// fsRoot), so a Vault built as a literal works too.
+	rootOnce sync.Once
+	root     *os.Root
+	rootErr  error
 }
+
+// fsRoot returns the os.Root every file operation goes through.
+func (v *Vault) fsRoot() (*os.Root, error) {
+	v.rootOnce.Do(func() {
+		v.root, v.rootErr = os.OpenRoot(v.Dir)
+		if v.rootErr != nil {
+			v.rootErr = fmt.Errorf("opening vault %s: %w", v.Dir, v.rootErr)
+		}
+	})
+	return v.root, v.rootErr
+}
+
+// rootPath converts a validated vault-relative path to the form os.Root
+// takes (the OS separator).
+func rootPath(rel string) string { return filepath.FromSlash(rel) }
 
 // File is a raw vault file plus the metadata every caller needs.
 type File struct {
@@ -53,24 +83,23 @@ func New(dir string) (*Vault, error) {
 	return &Vault{Dir: dir}, nil
 }
 
-// abs converts a validated vault-relative path to an absolute one.
-func (v *Vault) abs(rel string) string {
-	return filepath.Join(v.Dir, filepath.FromSlash(rel))
-}
-
 // Read returns the file at the vault-relative path.
 func (v *Vault) Read(rel string) (File, error) {
 	if err := ValidatePath(rel); err != nil {
 		return File{}, err
 	}
-	raw, err := os.ReadFile(v.abs(rel))
+	root, err := v.fsRoot()
+	if err != nil {
+		return File{}, err
+	}
+	raw, err := root.ReadFile(rootPath(rel))
 	if errors.Is(err, fs.ErrNotExist) {
 		return File{}, fmt.Errorf("%s: %w", rel, ErrNotFound)
 	}
 	if err != nil {
 		return File{}, fmt.Errorf("reading %s: %w", rel, err)
 	}
-	info, err := os.Stat(v.abs(rel))
+	info, err := root.Stat(rootPath(rel))
 	if err != nil {
 		return File{}, fmt.Errorf("stat %s: %w", rel, err)
 	}
@@ -122,7 +151,11 @@ func (v *Vault) WriteKeepingModTime(rel string, content []byte, baseSHA string, 
 	if _, err := v.writeLocked(rel, content, baseSHA); err != nil {
 		return File{}, err
 	}
-	if err := os.Chtimes(v.abs(rel), time.Now(), modTime); err != nil {
+	root, err := v.fsRoot()
+	if err != nil {
+		return File{}, err
+	}
+	if err := root.Chtimes(rootPath(rel), time.Now(), modTime); err != nil {
 		return File{}, fmt.Errorf("restoring modified time of %s: %w", rel, err)
 	}
 	return v.Read(rel)
@@ -132,16 +165,19 @@ func (v *Vault) WriteKeepingModTime(rel string, content []byte, baseSHA string, 
 // crash never leaves a half-written document and the rename stays atomic
 // (cross-device renames aren't).
 func (v *Vault) writeAtomic(rel string, content []byte) error {
-	dst := v.abs(rel)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	root, err := v.fsRoot()
+	if err != nil {
+		return err
+	}
+	dir := path.Dir(rel)
+	if err := root.MkdirAll(rootPath(dir), 0o755); err != nil {
 		return fmt.Errorf("creating parent of %s: %w", rel, err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".quire-write-*")
+	tmp, tmpName, err := createTemp(root, dir)
 	if err != nil {
 		return fmt.Errorf("temp file for %s: %w", rel, err)
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op after successful rename
+	defer root.Remove(tmpName) // no-op after successful rename
 
 	if _, err := tmp.Write(content); err != nil {
 		tmp.Close()
@@ -154,10 +190,29 @@ func (v *Vault) writeAtomic(rel string, content []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing temp for %s: %w", rel, err)
 	}
-	if err := os.Rename(tmpName, dst); err != nil {
+	if err := root.Rename(tmpName, rootPath(rel)); err != nil {
 		return fmt.Errorf("renaming into %s: %w", rel, err)
 	}
 	return nil
+}
+
+// createTemp is os.CreateTemp inside root: a new, exclusively created
+// ".quire-write-*" file in dir (a dotfile, so the watcher and walkers skip
+// it). Mode 0600, as os.CreateTemp made them.
+func createTemp(root *os.Root, dir string) (*os.File, string, error) {
+	for range 10 {
+		suffix := make([]byte, 8)
+		if _, err := rand.Read(suffix); err != nil {
+			return nil, "", err
+		}
+		name := rootPath(path.Join(dir, ".quire-write-"+hex.EncodeToString(suffix)))
+		f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return f, name, err
+	}
+	return nil, "", fmt.Errorf("could not create a unique temp file in %s", dir)
 }
 
 // Delete removes the file at rel.
@@ -189,7 +244,11 @@ func (v *Vault) DeleteIfUnchanged(rel, baseSHA string) error {
 
 // deleteLocked is Delete's body; the caller holds rel's lock.
 func (v *Vault) deleteLocked(rel string) error {
-	if err := os.Remove(v.abs(rel)); err != nil {
+	root, err := v.fsRoot()
+	if err != nil {
+		return err
+	}
+	if err := root.Remove(rootPath(rel)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("%s: %w", rel, ErrNotFound)
 		}
@@ -232,7 +291,11 @@ func (v *Vault) Exists(rel string) bool {
 	if err := ValidatePath(rel); err != nil {
 		return false
 	}
-	_, err := os.Stat(v.abs(rel))
+	root, err := v.fsRoot()
+	if err != nil {
+		return false
+	}
+	_, err = root.Stat(rootPath(rel))
 	return err == nil
 }
 

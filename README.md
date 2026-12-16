@@ -66,7 +66,8 @@ Point Claude Code (or any MCP client) at `https://<host>/mcp` with that bearer t
 Settings also lists every connected OAuth app and every live share link, each with a
 one-click revoke — that page is the answer to "what can currently reach my notes?"
 
-A complete backup is `data/vault/` + `data/.quire/auth.db` + `data/.quire/config.yaml`.
+A complete backup is `data/vault/` + `data/.quire/auth.db` + `data/.quire/config.yaml`
++ `data/.quire/settings.json` + `data/.quire/calendar-feeds.json`.
 The index is disposable: `quire reindex` rebuilds it from markdown. `quire doctor`
 lists dangling wikilinks.
 
@@ -107,9 +108,10 @@ instantly.
 - `token-only` — bearer tokens (`quire token create`). Headless/agents.
 - `passkey` — WebAuthn: the first registration claims the instance and issues 8
   single-use recovery codes; sessions are server-side cookies; more passkeys
-  manageable once logged in. On a non-loopback listener that first registration
-  needs the **enrollment code** printed in the server log at startup, so a
-  publicly-reachable instance cannot be claimed by whoever finds it first. `QUIRE_BASE_URL`'s hostname is the RP ID — passkeys only work at that
+  manageable once logged in. That first registration always needs the
+  **enrollment code** printed in the server log at startup, so a
+  publicly-reachable instance cannot be claimed by whoever finds it first —
+  even one listening on loopback behind a proxy or tunnel. `QUIRE_BASE_URL`'s hostname is the RP ID — passkeys only work at that
   exact hostname — and it must be a **hostname, not an IP**: WebAuthn binds
   credentials to a domain, so quire refuses to start in passkey mode with an
   IP in `QUIRE_BASE_URL`. This is the mode to use for anything a human logs
@@ -535,7 +537,8 @@ the loopback `none` mode); an agent gets a 403 saying so, and the attempt is log
 | `mise run dev:reset` | Wipe local dev state |
 
 `quire backup [file]` writes a tar.gz of the vault + auth.db (snapshotted safely) +
-config; restore by extracting into an empty data dir and running `quire reindex`.
+config, settings and calendar feeds, readable only by you (0600: it holds credentials);
+restore by extracting into an empty data dir and running `quire reindex`.
 
 ### Measuring performance
 

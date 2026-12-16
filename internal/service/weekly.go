@@ -42,7 +42,7 @@ func (s *Service) EnsureWeekly(label string) (Document, error) {
 			}
 		}
 	}
-	f, err := s.Vault.Write(path, content, "")
+	f, err := s.vaultWrite(path, content, "")
 	if err != nil {
 		return Document{}, err
 	}

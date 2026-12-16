@@ -41,8 +41,9 @@ type HTTPConfig struct {
 	// reached over HTTPS (base URL scheme).
 	SecureCookies bool
 
-	// EnrollCode gates bootstrap registration (see NewEnrollCode). Empty
-	// disables the gate, which is only correct on a loopback-only listener.
+	// EnrollCode gates bootstrap registration (see NewEnrollCode). serve
+	// sets it whenever passkey mode starts with no passkey; empty disables
+	// the gate (tests).
 	EnrollCode string
 
 	// TrustedProxies are the peers whose forwarding headers may be believed
@@ -50,17 +51,28 @@ type HTTPConfig struct {
 	TrustedProxies []netip.Prefix
 
 	limiter *rateLimiter
+	// beginLimiter meters registration begins on their own budget: each
+	// one is a probe of the enrollment gate, but sharing the login bucket
+	// would let a stranger's probing lock the owner out of signing in.
+	beginLimiter *rateLimiter
 }
 
+// EnrollCodeHeader carries the enrollment code. A header rather than the
+// query string, so it never lands in a proxy's or tunnel's access log.
+const EnrollCodeHeader = "X-Quire-Enroll-Code"
+
 // Routes registers the /api/v1/auth endpoints. The credential-guessing
-// surfaces (finish/recover) are rate limited; begin endpoints are not (they
-// only mint challenges).
+// surfaces (finish/recover) are rate limited, and so is registration begin,
+// which checks the enrollment code; login begin only mints a challenge.
 func (h *HTTPConfig) Routes(mux *http.ServeMux) {
 	if h.limiter == nil {
 		h.limiter = newRateLimiter()
 	}
+	if h.beginLimiter == nil {
+		h.beginLimiter = newRateLimiter()
+	}
 	mux.HandleFunc("GET /api/v1/auth/status", h.handleStatus)
-	mux.HandleFunc("POST /api/v1/auth/register/begin", h.handleRegisterBegin)
+	mux.HandleFunc("POST /api/v1/auth/register/begin", h.limitedBy(h.beginLimiter, h.handleRegisterBegin))
 	mux.HandleFunc("POST /api/v1/auth/register/finish", h.limited(h.handleRegisterFinish))
 	mux.HandleFunc("POST /api/v1/auth/login/begin", h.handleLoginBegin)
 	mux.HandleFunc("POST /api/v1/auth/login/finish", h.limited(h.handleLoginFinish))
@@ -90,9 +102,9 @@ func (h *HTTPConfig) allowRegister(w http.ResponseWriter, r *http.Request) bool 
 		return true
 	}
 	if h.EnrollCode == "" {
-		return true // loopback-only deployment; nothing remote can reach this
+		return true
 	}
-	supplied := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("enroll_code")))
+	supplied := strings.ToUpper(strings.TrimSpace(r.Header.Get(EnrollCodeHeader)))
 	if subtle.ConstantTimeCompare([]byte(supplied), []byte(h.EnrollCode)) != 1 {
 		authError(w, http.StatusUnauthorized, "UNAUTHORIZED",
 			"enrollment code required — it is printed in the server log at startup")

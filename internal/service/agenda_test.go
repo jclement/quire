@@ -52,6 +52,7 @@ func newCalendarService(t *testing.T, ics string) *Service {
 	}))
 	t.Cleanup(server.Close)
 	s.Feeds = calendar.NewFetcher(calendar.OpenStore(filepath.Join(t.TempDir(), "feeds.json")))
+	s.Feeds.AllowPrivateAddresses() // the feed is an httptest server on loopback
 	if _, err := s.AddCalendarFeed(context.Background(), server.URL+"/secret.ics"); err != nil {
 		t.Fatal(err)
 	}

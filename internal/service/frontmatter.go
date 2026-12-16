@@ -174,18 +174,67 @@ func encodeYAMLValue(value any) (string, error) {
 	}
 }
 
-// quoteYAMLString quotes when YAML would otherwise misread the value —
-// wikilinks start with `[`, which YAML reads as a flow sequence.
+// quoteYAMLString renders s as a YAML scalar that reads back as exactly s:
+// bare when YAML would read it as written, double-quoted with escapes
+// otherwise. Values arrive from agents and calendar invites as well as the
+// owner, so anything YAML treats specially must be quoted — wikilinks start
+// with "[" (a flow sequence), "yes" and "null" are not strings, a leading
+// "-" or "?" is a block indicator, and a raw newline would start a new key.
 func quoteYAMLString(s string) string {
 	if s == "" {
 		return `""`
 	}
-	needsQuotes := strings.ContainsAny(s, `:[]{}#,&*!|>'"%@`+"`") ||
-		strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ")
-	if !needsQuotes {
+	if !yamlNeedsQuotes(s) {
 		return s
 	}
-	return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// yamlKeywords are plain scalars YAML 1.1 and 1.2 read as something other
+// than a string (compared lower-cased).
+var yamlKeywords = map[string]bool{
+	"true": true, "false": true, "yes": true, "no": true, "on": true, "off": true,
+	"y": true, "n": true, "null": true, "~": true,
+}
+
+// yamlNeedsQuotes reports whether s, written bare, would not read back as
+// the string s.
+func yamlNeedsQuotes(s string) bool {
+	if strings.ContainsAny(s, `:[]{}#,&*!|>'"%@\`+"`") ||
+		strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") ||
+		strings.HasPrefix(s, "-") || strings.HasPrefix(s, "?") {
+		return true
+	}
+	if yamlKeywords[strings.ToLower(s)] {
+		return true
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func wrapWikilink(target string) string {

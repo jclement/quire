@@ -54,7 +54,7 @@ func (s *Service) SaveAttachment(ctx context.Context, originalName string, r io.
 
 	rel := fmt.Sprintf("attachments/%s/%s-%s%s",
 		s.Now().Format("2006/01"), stem, hex.EncodeToString(suffix), ext)
-	if _, err := s.Vault.Write(rel, data, ""); err != nil {
+	if _, err := s.vaultWrite(rel, data, ""); err != nil {
 		return Attachment{}, err
 	}
 

@@ -260,3 +260,26 @@ func TestOldHighFrequencySeriesStillExpands(t *testing.T) {
 		t.Errorf("runaway rule gave %d occurrences, cap is %d", len(got), maxOccurrences)
 	}
 }
+
+// TestTitleAndUIDAreOneLine: a TEXT value may carry escaped newlines, and a
+// title or UID becomes a meeting note's heading and frontmatter — where a
+// newline from a stranger's invite would start a new YAML key.
+func TestTitleAndUIDAreOneLine(t *testing.T) {
+	feed := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n" +
+		"UID:abc\\nstatus: complete\r\n" +
+		"DTSTART:20260930T100000Z\r\nDTEND:20260930T110000Z\r\n" +
+		"SUMMARY:Sync\\ntags: [pwned]\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	cals, err := Parse([]byte(feed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
+	events := Expand(cals, "test", day, day.AddDate(0, 0, 1), time.UTC)
+	if len(events) != 1 {
+		t.Fatalf("events = %+v", events)
+	}
+	if events[0].Title != "Sync tags: [pwned]" || events[0].UID != "abc status: complete" {
+		t.Errorf("title %q, uid %q: want each folded onto one line", events[0].Title, events[0].UID)
+	}
+}

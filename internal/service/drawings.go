@@ -65,10 +65,10 @@ func (s *Service) CreateDrawing(title string) (Drawing, error) {
 	}
 	rel := fmt.Sprintf("attachments/%s/%s-%s%s",
 		s.Now().Format("2006/01"), stem, hex.EncodeToString(suffix), DrawingExt)
-	if _, err := s.Vault.Write(rel, []byte(emptyScene), ""); err != nil {
+	if _, err := s.vaultWrite(rel, []byte(emptyScene), ""); err != nil {
 		return Drawing{}, err
 	}
-	if _, err := s.Vault.Write(rel+".svg", []byte(emptyRender), ""); err != nil {
+	if _, err := s.vaultWrite(rel+".svg", []byte(emptyRender), ""); err != nil {
 		return Drawing{}, err
 	}
 	return Drawing{
@@ -129,6 +129,6 @@ func (s *Service) overwrite(rel string, data []byte) error {
 	if current, err := s.Vault.Read(rel); err == nil {
 		base = current.SHA256
 	}
-	_, err := s.Vault.Write(rel, data, base)
+	_, err := s.vaultWrite(rel, data, base)
 	return err
 }
