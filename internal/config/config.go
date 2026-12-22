@@ -9,9 +9,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/goccy/go-yaml"
+
+	"github.com/jclement/quire/internal/memwatch"
 )
 
 // AuthMode selects how requests are authenticated. See DESIGN.md "Auth modes".
@@ -86,6 +89,10 @@ type Config struct {
 	// changed sections are re-embedded ("30s"); a writing session then
 	// costs one pass rather than one per autosave. Empty means 30s.
 	EmbeddingCooldown string `yaml:"embedding_cooldown"`
+
+	// MemoryProfileMB is the memory use past which quire saves profiles of
+	// itself to .quire/profiles. Zero turns the check off.
+	MemoryProfileMB int `yaml:"memory_profile_mb"`
 }
 
 // ParseTrustedProxies turns the configured list into prefixes. "any" widens
@@ -139,6 +146,8 @@ func Load() (Config, error) {
 		Git:            true,
 		UpdateCheck:    true,
 		VisionBackfill: true,
+
+		MemoryProfileMB: memwatch.DefaultThresholdMB,
 	}
 
 	if v := os.Getenv("QUIRE_DATA_DIR"); v != "" {
@@ -155,6 +164,14 @@ func Load() (Config, error) {
 	}
 
 	applyEnv(&cfg)
+
+	if raw := os.Getenv("QUIRE_MEMORY_PROFILE_MB"); raw != "" {
+		mb, err := strconv.Atoi(raw)
+		if err != nil || mb < 0 {
+			return Config{}, fmt.Errorf("invalid QUIRE_MEMORY_PROFILE_MB %q (want megabytes, 0 for off)", raw)
+		}
+		cfg.MemoryProfileMB = mb
+	}
 
 	if raw := os.Getenv("QUIRE_TRUSTED_PROXIES"); raw != "" {
 		proxies, err := ParseTrustedProxies(raw)

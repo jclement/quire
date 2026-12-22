@@ -448,6 +448,7 @@ quire today
 | `QUIRE_LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
 | `QUIRE_GIT` | `true` | Git-backed vault (auto-init + debounced auto-commit) |
 | `QUIRE_UPDATE_CHECK` | `true` | Ask GitHub once a day whether a newer release exists |
+| `QUIRE_MEMORY_PROFILE_MB` | `500` | Past this much memory, save heap and goroutine profiles to `.quire/profiles` (newest 10; `0` = off). `SIGUSR1` saves one at any time. They hold function names and sizes, never note text |
 | `QUIRE_TRUSTED_PROXIES` | _(none)_ | Proxy IPs/CIDRs (or `any`) whose `X-Forwarded-For` may be believed — **set this behind a tunnel**, or rate limiting sees one client |
 | `QUIRE_SMTP_HOST/PORT/USER/PASS/FROM` | | SMTP relay (any provider's SMTP endpoint) |
 | `QUIRE_OPENAI_API_KEY` | _(none)_ | Turns on semantic search — **sends note text to the embeddings endpoint** |

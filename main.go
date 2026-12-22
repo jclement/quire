@@ -30,6 +30,7 @@ import (
 	"github.com/jclement/quire/internal/gitback"
 	"github.com/jclement/quire/internal/index"
 	"github.com/jclement/quire/internal/mcp"
+	"github.com/jclement/quire/internal/memwatch"
 	"github.com/jclement/quire/internal/oauth"
 	"github.com/jclement/quire/internal/semantic"
 	"github.com/jclement/quire/internal/service"
@@ -139,6 +140,7 @@ func runServe() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go memwatch.New(filepath.Join(cfg.StateDir(), "profiles"), cfg.MemoryProfileMB).Run(ctx)
 	go func() {
 		if err := svc.Index.Watch(ctx); err != nil {
 			slog.Error("watcher stopped", "err", err)

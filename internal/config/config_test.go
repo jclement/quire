@@ -111,3 +111,19 @@ func TestTrustedProxiesFromEnv(t *testing.T) {
 		t.Error("a malformed QUIRE_TRUSTED_PROXIES should refuse to start")
 	}
 }
+
+func TestMemoryProfileThreshold(t *testing.T) {
+	t.Setenv("QUIRE_DATA_DIR", t.TempDir())
+	t.Setenv("QUIRE_AUTH_MODE", "none")
+	for _, tc := range []struct {
+		raw  string
+		want int
+		ok   bool
+	}{{"", 500, true}, {"0", 0, true}, {"250", 250, true}, {"-1", 0, false}, {"lots", 0, false}} {
+		t.Setenv("QUIRE_MEMORY_PROFILE_MB", tc.raw)
+		cfg, err := Load()
+		if (err == nil) != tc.ok || (tc.ok && cfg.MemoryProfileMB != tc.want) {
+			t.Errorf("%q: got %d, %v", tc.raw, cfg.MemoryProfileMB, err)
+		}
+	}
+}
