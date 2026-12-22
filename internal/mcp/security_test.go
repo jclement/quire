@@ -93,7 +93,10 @@ func TestAgentsCannotRewriteGuidanceOverMCP(t *testing.T) {
 	}
 	for _, a := range attempts {
 		refused, why := toolRefusal(t, s, a.tool, a.args)
-		if !refused || !strings.Contains(why, "only the owner") {
+		// On a case-sensitive filesystem agents.md is simply another file,
+		// and not one that exists.
+		absent := a.args["path"] == "agents.md" && strings.Contains(why, "not found")
+		if !refused || !(strings.Contains(why, "only the owner") || absent) {
 			t.Errorf("%s %v by an agent: refused=%v %q, want the owner-only refusal", a.tool, a.args["path"], refused, why)
 		}
 	}

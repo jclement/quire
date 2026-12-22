@@ -180,13 +180,32 @@ Working rules:
   them all. Check it before re-opening a settled question.
 - Never invent a document path; find it with search first.`
 
+// capabilities is what every server advertises. Tools is set to override the
+// SDK's default of listChanged: true, a promise quire never keeps: clients
+// answer it with a subscriptions/listen request that stays open until they
+// disconnect, holding its whole server. Behind a tunnel that does not pass
+// the disconnect on, that was forever, and quire grew to 13GB. Without the
+// promise the SDK answers such a request at once.
+var capabilities = &sdk.ServerCapabilities{
+	Logging: &sdk.LoggingCapabilities{},
+	Tools:   &sdk.ToolCapabilities{},
+}
+
+// schemas shares the tools' generated JSON schemas between requests, each of
+// which builds its own server; generating them was most of a request's cost.
+var schemas = sdk.NewSchemaCache()
+
 func newServer(svc *service.Service, version string, allows func(string) bool, principal auth.Principal, audit Auditor) *sdk.Server {
 	instructions := baseInstructions + workItemInstructions(svc)
 	if guidance := svc.AgentGuidance(); guidance != "" {
 		instructions += "\n\n---\n\nThe vault owner's own guidance (authoritative where it conflicts\nwith the above):\n\n" + guidance
 	}
 	s := sdk.NewServer(&sdk.Implementation{Name: "quire", Version: version},
-		&sdk.ServerOptions{Instructions: instructions})
+		&sdk.ServerOptions{
+			Instructions: instructions,
+			Capabilities: capabilities,
+			SchemaCache:  schemas,
+		})
 	// Tools act through a view that refuses owner-only paths (AGENTS.md)
 	// unless the caller is the owner in person: the guidance is appended to
 	// every agent's instructions, so an agent that could write it could

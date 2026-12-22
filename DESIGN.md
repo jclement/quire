@@ -293,7 +293,9 @@ bearer token or an OAuth access token — same middleware, same scopes. The hand
 built for its own principal. quire never calls the client (no sampling, elicitation
 or notifications), so sessions bought nothing and cost an unbounded session table, a
 404 for every client after a restart, and a way for one token to run on another's
-session. The SDK's DNS-rebinding check is replaced by quire's own (the SDK's refused
+session. For the same reason quire does not advertise `tools.listChanged`: clients that
+see it hold a `subscriptions/listen` request open, and its server with it, for as long
+as the proxy in front keeps the connection. The SDK's DNS-rebinding check is replaced by quire's own (the SDK's refused
 every request a proxy forwards to a loopback listener). It applies only on a loopback
 listener, where rebinding is the threat: there `Host` must be `QUIRE_BASE_URL`'s host
 or a loopback name, or a trusted proxy (`QUIRE_TRUSTED_PROXIES`) must forward the base
