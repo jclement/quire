@@ -313,8 +313,8 @@ func expandable(option rrule.ROption) bool {
 	if len(option.Bymonthday)+len(option.Byyearday)+len(option.Byweekno) == 0 {
 		return true
 	}
-	if option.Freq == rrule.SECONDLY {
-		return false // even a date that exists is too many seconds away
+	if option.Freq == rrule.SECONDLY && option.Interval < 60 {
+		return false // even a date that exists is too many steps away
 	}
 	days, err := rrule.NewRRule(rrule.ROption{
 		Freq: rrule.DAILY, Dtstart: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC),

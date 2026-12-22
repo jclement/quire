@@ -3,7 +3,11 @@
 // target path already exists and is shown inline. On success: toast with the
 // rewrite count and navigate to the new path.
 import { useNavigate } from "@tanstack/react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { FolderPen } from "lucide-react";
 import { useState } from "react";
 import { api, isConflictError } from "../api/client.ts";
@@ -14,13 +18,18 @@ import { noAutofill } from "../lib/noAutofill.ts";
 import { useUi } from "../keys/UiContext.tsx";
 import { Modal } from "./Modal.tsx";
 
+const RENAME_KEY = ["rename-document"];
+
 export function RenameDialog() {
   const { renameDocPath, setRenameDocPath } = useUi();
   const close = () => setRenameDocPath(null);
+  // Finishing navigates to the new path, which would drop anything typed in
+  // the editor behind; so the dialog stays in front of it until then.
+  const renaming = useIsMutating({ mutationKey: RENAME_KEY }) > 0;
   return (
     <Modal
       open={renameDocPath !== null}
-      onClose={close}
+      onClose={renaming ? () => {} : close}
       variant="center"
       label="Rename document"
     >
@@ -42,6 +51,7 @@ function RenameForm({ path, close }: { path: string; close: () => void }) {
 
   const rename = useMutation({
     meta: { inlineError: true },
+    mutationKey: RENAME_KEY,
     mutationFn: async () => {
       await flushOpenEdits(path);
       return api.rename(path, newPath.trim(), true);

@@ -52,6 +52,28 @@ test("renaming a document rewrites the links pointing at it", async ({ page }) =
   expect(await doc.text()).toContain("new-name");
 });
 
+test("a rename under way cannot be dismissed", async ({ page }) => {
+  const path = await createDoc(page, "note", "Slow Move", "# Slow Move\n\nHere.\n");
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/v1/rename", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto(`/doc/${path}`);
+  await openActions(page);
+  await page.getByRole("button", { name: /rename/i }).click();
+  await page.getByLabel("New path").fill("notes/slow-moved.md");
+  const asked = page.waitForRequest("**/api/v1/rename");
+  await page.keyboard.press("Enter");
+  await asked;
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("New path")).toBeVisible();
+  release();
+  await expect(page).toHaveURL(/slow-moved/);
+  await expect(page.getByLabel("New path")).toHaveCount(0);
+});
+
 test("deleting a document asks first, then removes it", async ({ page }) => {
   const path = await createDoc(page, "note", "Doomed Doc", "# Doomed Doc\n\nBye.\n");
 

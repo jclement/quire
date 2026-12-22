@@ -342,11 +342,12 @@ func TestUnusableRulesShowOnlyTheFirst(t *testing.T) {
 
 func TestFineGrainedRulesStillRepeat(t *testing.T) {
 	for rule, want := range map[string][]string{
-		"FREQ=SECONDLY;INTERVAL=172800;COUNT=3":           {"1T10:00:00", "3T10:00:00", "5T10:00:00"},
-		"FREQ=HOURLY;INTERVAL=5;BYHOUR=3;COUNT=2":         {"4T03:00:00"},
-		"FREQ=MINUTELY;INTERVAL=720;BYHOUR=22,3;COUNT=2":  {"1T22:00:00", "2T22:00:00"},
-		"FREQ=HOURLY;BYMONTHDAY=1,3;BYHOUR=10,14;COUNT=4": {"1T10:00:00", "1T14:00:00", "3T10:00:00", "3T14:00:00"},
-		"FREQ=HOURLY;BYMINUTE=0,30;BYSETPOS=1;COUNT=2":    {"1T10:00:00", "1T11:00:00"},
+		"FREQ=SECONDLY;INTERVAL=172800;COUNT=3":             {"1T10:00:00", "3T10:00:00", "5T10:00:00"},
+		"FREQ=HOURLY;INTERVAL=5;BYHOUR=3;COUNT=2":           {"4T03:00:00"},
+		"FREQ=MINUTELY;INTERVAL=720;BYHOUR=22,3;COUNT=2":    {"1T22:00:00", "2T22:00:00"},
+		"FREQ=HOURLY;BYMONTHDAY=1,3;BYHOUR=10,14;COUNT=4":   {"1T10:00:00", "1T14:00:00", "3T10:00:00", "3T14:00:00"},
+		"FREQ=SECONDLY;INTERVAL=14400;BYMONTHDAY=1;COUNT=3": {"1T10:00:00", "1T14:00:00", "1T18:00:00"},
+		"FREQ=HOURLY;BYMINUTE=0,30;BYSETPOS=1;COUNT=2":      {"1T10:00:00", "1T11:00:00"},
 	} {
 		got := startsOf(t, rule, septemberDay(1), septemberDay(6))
 		if !slices.Equal(got, want) {
