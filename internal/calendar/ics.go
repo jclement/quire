@@ -69,7 +69,7 @@ const maxOccurrences = 2000
 
 // maxInterval is the longest repeat believed, a century in each rule's own
 // unit. Far past that, the arithmetic on periods overflows.
-var maxInterval = map[rrule.Frequency]int{
+var maxInterval = map[rrule.Frequency]int64{
 	rrule.YEARLY:   100,
 	rrule.MONTHLY:  100 * 12,
 	rrule.WEEKLY:   100 * 53,
@@ -273,11 +273,34 @@ func skipAhead(option rrule.ROption, start, notBefore time.Time) time.Time {
 		}
 		return start.AddDate(0, 0, periods*days)
 	}
-	periods := int64(notBefore.Sub(start)/step) - 1
-	if periods <= 0 {
-		return start
+	// Counted in clock time, as rrule-go steps: across a clock change, "every
+	// 2 hours" from 10:00 stays on even hours.
+	from := clockTime(start, time.UTC)
+	for periods := int64(clockTime(notBefore.In(start.Location()), time.UTC).Sub(from)/step) - 1; periods > 0; periods-- {
+		want := from.Add(time.Duration(periods) * step)
+		// An hour the clocks skip comes back as a different one; try earlier.
+		if landed := clockTime(want, start.Location()); clockTime(landed, time.UTC).Equal(want) {
+			return landed
+		}
 	}
-	return start.Add(time.Duration(periods) * step)
+	return start
+}
+
+// clockTime is the moment a clock in loc shows what t shows.
+func clockTime(t time.Time, loc *time.Location) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc)
+}
+
+// expandable refuses the parts of an hourly or finer rule that can leave it
+// with no occurrence, such as the second of each minute's one occurrence, or
+// February 30: rrule-go looks for one step by step until the year 9999. No
+// calendar program writes these.
+func expandable(option rrule.ROption) bool {
+	switch option.Freq {
+	case rrule.HOURLY, rrule.MINUTELY, rrule.SECONDLY:
+		return len(option.Bysetpos)+len(option.Bymonthday)+len(option.Byyearday)+len(option.Byweekno) == 0
+	}
+	return true
 }
 
 // reachable reports whether a rule stepping by hours, minutes or seconds
@@ -342,20 +365,16 @@ func recurrenceSet(master ical.Event, start, notBefore time.Time, loc *time.Loca
 	if err != nil || option == nil {
 		return nil, fmt.Errorf("recurrence rule: %v", err)
 	}
-	if option.Interval > maxInterval[option.Freq] {
+	if int64(option.Interval) > maxInterval[option.Freq] {
 		return nil, fmt.Errorf("recurrence rule: interval %d is absurd", option.Interval)
 	}
 	if until, ok := localUntil(master.Props.Get(ical.PropRecurrenceRule).Value, start.Location()); ok {
 		option.Until = until
 	}
-	if !reachable(*option, start) {
-		return nil, fmt.Errorf("recurrence rule: never reaches an allowed time of day")
+	if !expandable(*option) || !reachable(*option, start) {
+		return nil, fmt.Errorf("recurrence rule: may never reach a time it allows")
 	}
 	option.Dtstart = skipAhead(*option, start, notBefore)
-	if !reachable(*option, option.Dtstart) {
-		// Skipping across a clock change moved the steps to other hours.
-		option.Dtstart = start
-	}
 	rule, err := rrule.NewRRule(*option)
 	if err != nil {
 		return nil, err

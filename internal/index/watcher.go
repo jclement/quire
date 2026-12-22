@@ -39,9 +39,11 @@ func (ix *Index) Watch(ctx context.Context) error {
 	}
 
 	pending := map[string]struct{}{}
-	// gone holds paths that may have been directories: a directory moved
-	// away is one event, on itself, with nothing said of the documents in it.
+	// A directory moved or replaced is an event or two on the directory, with
+	// nothing said of the documents in it. gone holds paths that went, any of
+	// which may have been a directory, and arrived holds directories that came.
 	gone := map[string]struct{}{}
+	arrived := map[string]struct{}{}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 
@@ -54,27 +56,24 @@ func (ix *Index) Watch(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
+			if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
+				gone[ev.Name] = struct{}{}
+				timer.Reset(debounceWindow)
+			}
 			if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
 				if ev.Has(fsnotify.Create) {
+					// At once, to miss as little as possible; the pass after
+					// the burst picks up what was missed.
 					if err := watchTree(w, ev.Name); err != nil {
 						slog.Warn("watching new directory", "dir", ev.Name, "err", err)
 					}
-					// Moved in, or written to before the watch was on.
-					for _, rel := range ix.markdownUnder(ev.Name) {
-						pending[rel] = struct{}{}
-						timer.Reset(debounceWindow)
-					}
+					arrived[ev.Name] = struct{}{}
+					timer.Reset(debounceWindow)
 				}
 				continue
 			}
 			rel, ok := ix.relMarkdownPath(ev.Name)
 			if !ok {
-				if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
-					if rel, err := filepath.Rel(ix.Vault.Dir, ev.Name); err == nil {
-						gone[filepath.ToSlash(rel)] = struct{}{}
-						timer.Reset(debounceWindow)
-					}
-				}
 				continue
 			}
 			pending[rel] = struct{}{}
@@ -87,22 +86,63 @@ func (ix *Index) Watch(ctx context.Context) error {
 			slog.Warn("watcher error", "err", err)
 
 		case <-timer.C:
-			for dir := range gone {
-				inside, err := ix.indexedUnder(dir)
-				if err != nil {
-					slog.Warn("finding documents of a removed directory", "dir", dir, "err", err)
-				}
-				for _, rel := range inside {
-					pending[rel] = struct{}{}
+			if dropWatches(w, gone) || len(arrived) > 0 {
+				if err := watchTree(w, ix.Vault.Dir); err != nil {
+					slog.Warn("watching the vault again", "err", err)
 				}
 			}
-			gone = map[string]struct{}{}
+			for _, dirs := range []map[string]struct{}{gone, arrived} {
+				for dir := range dirs {
+					for _, rel := range ix.documentsUnder(dir) {
+						pending[rel] = struct{}{}
+					}
+				}
+			}
 			for rel := range pending {
 				ix.applyChange(rel)
 			}
-			pending = map[string]struct{}{}
+			clear(pending)
+			clear(gone)
+			clear(arrived)
 		}
 	}
+}
+
+// dropWatches ends the watches at or under any of the paths, reporting
+// whether there were any. On Linux a watch is on the directory itself and
+// follows it when it moves, while still reporting its old name.
+func dropWatches(w *fsnotify.Watcher, paths map[string]struct{}) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	dropped := false
+	for _, watched := range w.WatchList() {
+		for dir := watched; ; dir = filepath.Dir(dir) {
+			if _, ok := paths[dir]; ok {
+				_ = w.Remove(watched) // may be gone already
+				dropped = true
+				break
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	return dropped
+}
+
+// documentsUnder lists the documents inside the directory at abs, both those
+// indexed there and those on disk there now.
+func (ix *Index) documentsUnder(abs string) []string {
+	rel, err := filepath.Rel(ix.Vault.Dir, abs)
+	if err != nil {
+		return nil
+	}
+	indexed, err := ix.indexedUnder(filepath.ToSlash(rel))
+	if err != nil {
+		slog.Warn("finding the documents of a directory", "dir", rel, "err", err)
+	}
+	return append(indexed, ix.markdownUnder(abs)...)
 }
 
 // indexedUnder lists the indexed documents inside directory dir.

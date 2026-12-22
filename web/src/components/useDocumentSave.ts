@@ -101,7 +101,11 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
   useEffect(() => {
     if (!clean) return;
     textRef.current = doc.markdown;
-    headRef.current = splitFrontmatter(doc.markdown).head;
+    const { head } = splitFrontmatter(doc.markdown);
+    // An open editor holds everything after the old one, so it has to load
+    // the body again, or its next change would write the difference twice.
+    if (head !== headRef.current) setReloads((count) => count + 1);
+    headRef.current = head;
     savedTextRef.current = doc.markdown;
     baseShaRef.current = doc.sha256;
     setPublishedText(doc.markdown);
@@ -143,6 +147,7 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
         finish = resolve;
       });
       let landed = false;
+      let resend = false;
       const base = overrideSha ?? baseShaRef.current;
       setStatus("saving");
       try {
@@ -178,7 +183,7 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
           server?.sha256 === baseShaRef.current
         ) {
           // What it collided with was adopted while it was on its way.
-          queuedRef.current = true;
+          resend = true;
           setStatus("dirty");
         } else if (isConflictError(error)) {
           conflictRef.current = true;
@@ -199,7 +204,7 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
         }
         finish(landed);
       }
-      return landed;
+      return resend ? doSave() : landed;
     },
     [path, queryClient, settle],
   );
@@ -210,9 +215,10 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
       if (conflictRef.current) return; // Frozen until the user resolves.
       // Typed back to exactly what is saved (or adopted from the server):
       // nothing to write, and the label should say so.
-      if (text === savedTextRef.current) {
+      // With a save on its way that is about to stop being true.
+      if (text === savedTextRef.current && !inFlightRef.current) {
         clearTimeout(idleTimerRef.current);
-        if (!inFlightRef.current) settle();
+        settle();
         return;
       }
       setStatus((current) => (current === "saving" ? current : "dirty"));
@@ -242,8 +248,11 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
   const flush = useCallback(async () => {
     clearTimeout(idleTimerRef.current);
     setPublishedText(textRef.current);
-    while (inFlightRef.current) await inFlightRef.current;
-    if (await doSave()) return;
+    do {
+      while (inFlightRef.current) await inFlightRef.current;
+      if (await doSave()) return;
+      // Not saved, but being sent again.
+    } while (inFlightRef.current);
     throw new Error(
       conflictRef.current
         ? "This file changed on disk — choose which version to keep, then try again."

@@ -316,6 +316,8 @@ func TestUnusableRulesShowOnlyTheFirst(t *testing.T) {
 		"FREQ=MINUTELY;INTERVAL=1440;BYHOUR=3",
 		"FREQ=MINUTELY;INTERVAL=30;BYMINUTE=15",
 		"FREQ=SECONDLY;INTERVAL=60;BYSECOND=5",
+		"FREQ=SECONDLY;BYSETPOS=2",
+		"FREQ=SECONDLY;BYHOUR=3;BYMONTH=2;BYMONTHDAY=30",
 	} {
 		done := make(chan [2][]string, 1)
 		go func() {
@@ -344,6 +346,32 @@ func TestFineGrainedRulesStillRepeat(t *testing.T) {
 		got := startsOf(t, rule, septemberDay(1), septemberDay(6))
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: %v, want %v", rule, got, want)
+		}
+	}
+}
+
+// TestSteppingKeepsToTheClock: skipping ahead in elapsed time landed a
+// winter series on odd hours in summer, where its rule allows none.
+func TestSteppingKeepsToTheClock(t *testing.T) {
+	zone, err := time.LoadLocation("America/Edmonton")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cals, err := Parse([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20200101T000000Z\r\n" +
+		"DTSTART;TZID=America/Edmonton:20200101T100000\r\nRRULE:FREQ=HOURLY;INTERVAL=2;BYHOUR=0,2,4,6,8,10,12,14,16,18,20,22\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Winter, summer, and the day the clocks go back.
+	for day, want := range map[string]int{"2026-01-01": 12, "2026-07-01": 12, "2026-11-01": 12} {
+		from, err := time.ParseInLocation(time.DateOnly, day, zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := Expand(cals, "f", from, from.AddDate(0, 0, 1), zone)
+		if len(got) != want {
+			t.Errorf("%s: %d occurrences, want %d", day, len(got), want)
 		}
 	}
 }

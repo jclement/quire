@@ -240,7 +240,19 @@ func TestWatcherFollowsAMovedDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	waitFor := func(want ...string) {
+	move := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(filepath.Join(root, from), to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(rel string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(root, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor := func(step string, want ...string) {
 		t.Helper()
 		var got map[string]bool
 		for range 60 {
@@ -250,24 +262,36 @@ func TestWatcherFollowsAMovedDirectory(t *testing.T) {
 				ok = ok && got[p]
 			}
 			if ok {
+				// Let the watcher settle, as separate moves would be.
+				time.Sleep(2 * debounceWindow)
 				return
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
-		t.Fatalf("indexed %v, want %v", got, want)
+		t.Fatalf("%s: indexed %v, want %v", step, got, want)
 	}
 	write("notes/sub/plan.md")
 	write("notes/sub/deep/er.md")
 	write("notes/subway.md")
-	waitFor("notes/sub/plan.md", "notes/sub/deep/er.md", "notes/subway.md")
+	waitFor("created", "notes/sub/plan.md", "notes/sub/deep/er.md", "notes/subway.md")
 
-	if err := os.Rename(filepath.Join(root, "notes/sub"), filepath.Join(root, "notes/archive")); err != nil {
-		t.Fatal(err)
-	}
-	waitFor("notes/archive/plan.md", "notes/archive/deep/er.md", "notes/subway.md")
+	move("notes/sub", filepath.Join(root, "notes/moved"))
+	waitFor("moved", "notes/moved/plan.md", "notes/moved/deep/er.md", "notes/subway.md")
 
-	if err := os.Rename(filepath.Join(root, "notes/archive"), filepath.Join(t.TempDir(), "trash")); err != nil {
-		t.Fatal(err)
-	}
-	waitFor("notes/subway.md")
+	// Still watched where it is now, and inside.
+	remove("notes/moved/plan.md")
+	remove("notes/moved/deep/er.md")
+	write("notes/moved/deep/new.md")
+	waitFor("changed after the move", "notes/moved/deep/new.md", "notes/subway.md")
+
+	// Replaced at once by another directory of the same name.
+	move("notes/moved", filepath.Join(root, "notes/old.md"))
+	write("notes/moved/other.md")
+	waitFor("replaced", "notes/moved/other.md", "notes/old.md/deep/new.md", "notes/subway.md")
+	remove("notes/moved/other.md")
+	waitFor("deleted from the replacement", "notes/old.md/deep/new.md", "notes/subway.md")
+
+	// A directory may be called anything.
+	move("notes/old.md", filepath.Join(t.TempDir(), "trash"))
+	waitFor("moved out of the vault", "notes/subway.md")
 }

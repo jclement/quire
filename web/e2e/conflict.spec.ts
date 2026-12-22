@@ -6,7 +6,7 @@
 // where getting it wrong destroys someone's writing rather than merely
 // showing something stale.
 import { expect, test } from "@playwright/test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const VAULT = "../tmp/e2e-data/vault";
@@ -135,4 +135,42 @@ test("undoing back to the saved text shows what was saved meanwhile", async ({ p
   await page.keyboard.press("Backspace");
   await expect(editor).toContainText("theirs");
   await expect(editor).not.toContainText("base");
+});
+
+test("unsaved text stays when the note's folder is moved away", async ({ page }) => {
+  const rel = "notes/conflict-dir/draft.md";
+  writeOnDisk(rel, "# Conflict Draft\n\nbase\n");
+  await page.goto(`/doc/${rel}`);
+  await expect(page.getByText("base")).toBeVisible();
+  await page.keyboard.press("e");
+  const editor = page.locator(".cm-content");
+  await editor.click();
+  await page.keyboard.type("only here ");
+  renameSync(join(VAULT, "notes/conflict-dir"), join(VAULT, "notes/conflict-dir-moved"));
+
+  await expect(page.getByText(/was moved or deleted/)).toBeVisible();
+  await page.waitForTimeout(2500); // past the autosave
+  await expect(editor).toContainText("only here");
+});
+
+test("a frontmatter block typed into the body is written once", async ({ page }) => {
+  const rel = "notes/conflict-block.md";
+  // Long enough not to rank for a one-word overlap in the semantic spec.
+  const body = "Gardeners prune old apple trees in late winter, before the buds swell";
+  writeOnDisk(rel, `${body}\n`);
+  await page.goto(`/doc/${rel}`);
+  await expect(page.getByText(body)).toBeVisible();
+  await page.keyboard.press("e");
+  const editor = page.locator(".cm-content");
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type(`---\nkeep: this\n---\n${body}`);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(() => readOnDisk(rel)).toContain("keep: this");
+  await page.waitForTimeout(500);
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" more");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(() => readOnDisk(rel)).toContain(`${body} more`);
+  expect(readOnDisk(rel).match(/keep: this/g)).toHaveLength(1);
 });

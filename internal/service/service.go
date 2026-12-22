@@ -45,8 +45,9 @@ type Service struct {
 	// means no calendar (tests, and the CLI verbs).
 	Feeds *calendar.Fetcher
 	// Renamed, when set, is told that a document has moved, once it is at its
-	// new path. Share links use it to follow their document.
-	Renamed func(oldPath, newPath string)
+	// new path, and returns how to take that back should the move fail. Share
+	// links use it to follow their document.
+	Renamed func(oldPath, newPath string) (undo func())
 	// Now allows tests to pin the clock.
 	Now func() time.Time
 	// edits serialises re-derivable edits per path (see edits.go).

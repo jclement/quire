@@ -29,11 +29,11 @@ func TestShareStaysOnItsDocument(t *testing.T) {
 		{"renamed with the watcher quick off the mark", func(t *testing.T, m *Manager) error {
 			// The old path is reported gone as soon as the file is.
 			moved := m.Service.Renamed
-			m.Service.Renamed = func(oldPath, newPath string) {
+			m.Service.Renamed = func(oldPath, newPath string) func() {
 				if _, err := m.Service.Vault.Read(oldPath); err != nil {
 					m.DocumentChanged(index.Event{Path: oldPath, Action: "delete"})
 				}
-				moved(oldPath, newPath)
+				return moved(oldPath, newPath)
 			}
 			_, err := m.Service.RenameDocument("notes/plan.md", "notes/old-plan.md", true)
 			return err
@@ -124,5 +124,41 @@ func TestUnmountedVaultRevokesNothing(t *testing.T) {
 	}
 	if _, err := m.Auth.ResolveShare(info.Token); err != nil {
 		t.Errorf("share revoked: %v", err)
+	}
+}
+
+// TestFailedRenameMovesOnlyItsOwnLinksBack: the note is edited while it is
+// being moved, so both copies stay. A link made to the copy meanwhile was
+// never one to the original.
+func TestFailedRenameMovesOnlyItsOwnLinksBack(t *testing.T) {
+	m, svc := newTestManager(t)
+	doc, err := svc.CreateDocument(vault.TypeNote, "Plan", "# Plan\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := m.Create(doc.Path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copied string
+	svc.Renamed = func(oldPath, newPath string) func() {
+		undo := m.DocumentRenamed(oldPath, newPath)
+		info, err := m.Create(newPath, 0)
+		if err != nil {
+			t.Error(err)
+		}
+		copied = info.Token
+		if _, err := svc.UpdateDocument(oldPath, "# Plan\n\nprivate\n", doc.SHA256); err != nil {
+			t.Error(err)
+		}
+		return undo
+	}
+	if _, err := svc.RenameDocument(doc.Path, "notes/copy.md", true); err == nil {
+		t.Fatal("the rename succeeded over an edit")
+	}
+	for token, want := range map[string]string{original.Token: doc.Path, copied: "notes/copy.md"} {
+		if sh, err := m.Auth.ResolveShare(token); err != nil || sh.DocPath != want {
+			t.Errorf("share is at %q (%v), want %q", sh.DocPath, err, want)
+		}
 	}
 }

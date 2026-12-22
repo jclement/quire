@@ -210,6 +210,51 @@ describe("useDocumentSave around a property edit", () => {
     expect(putDocument.mock.calls[1]).toEqual(["notes/x.md", merged, "sha-2"]);
     expect(hook.current.status).toBe("saved");
   });
+
+  test("a refused save that is then sent again counts as saved", async () => {
+    const tagged = "---\narea: work\n---\nold\n";
+    let refuse = (_error: Error) => {};
+    putDocument.mockImplementationOnce(
+      () => new Promise((_, reject) => (refuse = reject)),
+    );
+    putDocument.mockResolvedValueOnce(docWith(tagged + "more\n", "sha-3"));
+    getDocument.mockResolvedValue(docWith(tagged, "sha-2"));
+    const hook = open();
+    act(() => hook.current.onBodyChange("old\nmore\n"));
+    const flushed = hook.current.flush();
+    await act(async () => {});
+    act(() => void hook.current.adopt(docWith(tagged, "sha-2")));
+    await act(async () => {
+      refuse(conflict);
+      await flushed;
+    });
+    expect(hook.current.status).toBe("saved");
+  });
+
+  test("an undo while a save is on its way is saved too", async () => {
+    let finish: (doc: Document) => void = () => {};
+    putDocument.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    putDocument.mockResolvedValueOnce(docWith("old\n", "sha-3"));
+    const hook = open();
+    act(() => hook.current.onBodyChange("old\nmore\n"));
+    act(() => void hook.current.save());
+    act(() => hook.current.onBodyChange("old\n"));
+    await act(async () => finish(docWith("old\nmore\n", "sha-2")));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 2_200)));
+    expect(putDocument.mock.calls[1]).toEqual(["notes/x.md", "old\n", "sha-2"]);
+  });
+
+  test("a block that became frontmatter once saved leaves the editor", () => {
+    const { result, rerender } = renderHook(
+      ({ doc }) => useDocumentSave("notes/x.md", doc),
+      { wrapper, initialProps: { doc: docWith("old\n", "sha-1") } },
+    );
+    rerender({ doc: docWith("---\narea: work\n---\nold\n", "sha-2") });
+    expect(result.current.reloads).toBe(1);
+    expect(result.current.currentBody()).toBe("old\n");
+  });
 });
 
 test("undoing back to the saved text loads a version that arrived meanwhile", () => {

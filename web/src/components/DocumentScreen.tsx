@@ -97,25 +97,28 @@ export function DocumentScreen({
 }) {
   const docQuery = useDocument(path);
   if (docQuery.isPending) return <SkeletonRows count={8} />;
-  // A refetch that failed leaves the last version, and it stays on screen:
-  // the page may be holding text that is saved nowhere else.
   const missing =
-    docQuery.error instanceof ApiError && docQuery.error.status === 404;
-  if (docQuery.isError && (missing || !docQuery.data)) {
-    if (missing) {
-      if (notFoundFallback) return <>{notFoundFallback}</>;
-      return (
-        <EmptyState
-          icon={FileQuestion}
-          title="No such document"
-          hint={`Nothing lives at ${path} (yet).`}
-        />
-      );
-    }
-    return <ErrorState error={docQuery.error} />;
+    docQuery.error instanceof ApiError && docQuery.error.status === 404
+      ? (notFoundFallback ?? (
+          <EmptyState
+            icon={FileQuestion}
+            title="No such document"
+            hint={`Nothing lives at ${path} (yet).`}
+          />
+        ))
+      : null;
+  // A refetch that failed leaves the last version, and the view stays: it
+  // may be holding text that is saved nowhere else.
+  if (!docQuery.data) {
+    return missing ?? <ErrorState error={docQuery.error} />;
   }
   return (
-    <DocumentView path={path} doc={docQuery.data} initialEdit={initialEdit} />
+    <DocumentView
+      path={path}
+      doc={docQuery.data}
+      initialEdit={initialEdit}
+      missing={missing}
+    />
   );
 }
 
@@ -133,10 +136,13 @@ function DocumentView({
   path,
   doc,
   initialEdit,
+  missing,
 }: {
   path: string;
   doc: Document;
   initialEdit: boolean;
+  /** Shown instead once the document is gone, unless text here is unsaved. */
+  missing: ReactNode;
 }) {
   // A document opened for editing lands in whichever of Edit / Split the
   // person used last; every switch into one of them updates that memory.
@@ -335,6 +341,7 @@ function DocumentView({
   ];
 
   const typeInfo = DOC_TYPE_INFO[doc.type];
+  if (missing && save.status === "saved") return <>{missing}</>;
   return (
     // Split mode needs the width: data-wide lets the shell's column grow,
     // so a wide table in the preview is not squeezed against the rail.
@@ -459,7 +466,13 @@ function DocumentView({
         )}
       </div>
 
-      {save.status === "conflict" ? (
+      {missing ? (
+        <p className="mb-3 border border-danger/40 px-3 py-2 text-xs text-danger">
+          This document was moved or deleted, and your latest edits are only
+          here. Copy them somewhere before you leave.
+        </p>
+      ) : null}
+      {save.status === "conflict" && !missing ? (
         <ConflictBanner
           onKeepMine={() => void save.keepMine()}
           onTakeDisk={() => {
@@ -470,7 +483,7 @@ function DocumentView({
           }}
         />
       ) : null}
-      {save.status === "error" && save.errorMessage ? (
+      {save.status === "error" && save.errorMessage && !missing ? (
         <p className="mb-3 border border-danger/40 px-3 py-2 text-xs text-danger">
           {save.errorMessage}
         </p>

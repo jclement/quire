@@ -88,9 +88,16 @@ func (m *Manager) Revoke(token string) error { return m.Auth.RevokeShare(token) 
 
 // DocumentRenamed keeps the document's links working at its new path. If it
 // cannot, they are revoked with the old one: the rename itself still stands.
-func (m *Manager) DocumentRenamed(oldPath, newPath string) {
-	if err := m.Auth.MoveShares(oldPath, newPath); err != nil {
+func (m *Manager) DocumentRenamed(oldPath, newPath string) (undo func()) {
+	moveBack, err := m.Auth.MoveShares(oldPath, newPath)
+	if err != nil {
 		slog.Error("share links did not follow a rename", "from", oldPath, "to", newPath, "err", err)
+		return func() {}
+	}
+	return func() {
+		if err := moveBack(); err != nil {
+			slog.Error("share links were left on the copy of a failed rename", "from", oldPath, "to", newPath, "err", err)
+		}
 	}
 }
 

@@ -93,13 +93,33 @@ func (s *Store) RevokeSharesOf(docPath string) (int64, error) {
 	return res.RowsAffected()
 }
 
-// MoveShares re-points the active shares of oldPath at newPath.
-func (s *Store) MoveShares(oldPath, newPath string) error {
-	_, err := s.DB.Exec(`UPDATE shares SET doc_path = ? WHERE doc_path = ? AND revoked_at = ''`, newPath, oldPath)
+// MoveShares re-points the active shares of oldPath at newPath. undo puts
+// back those same shares, and no other made at newPath since.
+func (s *Store) MoveShares(oldPath, newPath string) (undo func() error, err error) {
+	rows, err := s.DB.Query(`UPDATE shares SET doc_path = ? WHERE doc_path = ? AND revoked_at = '' RETURNING token`, newPath, oldPath)
 	if err != nil {
-		return fmt.Errorf("moving shares of %s: %w", oldPath, err)
+		return nil, fmt.Errorf("moving shares of %s: %w", oldPath, err)
 	}
-	return nil
+	defer rows.Close()
+	var tokens []string
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			return nil, fmt.Errorf("moving shares of %s: %w", oldPath, err)
+		}
+		tokens = append(tokens, token)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("moving shares of %s: %w", oldPath, err)
+	}
+	return func() error {
+		for _, token := range tokens {
+			if _, err := s.DB.Exec(`UPDATE shares SET doc_path = ? WHERE token = ?`, oldPath, token); err != nil {
+				return fmt.Errorf("moving shares back to %s: %w", oldPath, err)
+			}
+		}
+		return nil
+	}, nil
 }
 
 // ResolveShare returns the active share for token (revoked/expired shares
