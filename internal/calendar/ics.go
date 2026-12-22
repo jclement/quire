@@ -291,16 +291,43 @@ func clockTime(t time.Time, loc *time.Location) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc)
 }
 
-// expandable refuses the parts of an hourly or finer rule that can leave it
-// with no occurrence, such as the second of each minute's one occurrence, or
-// February 30: rrule-go looks for one step by step until the year 9999. No
-// calendar program writes these.
+// expandable refuses an hourly or finer rule that has no occurrence, such as
+// one on February 30: rrule-go looks for it step by step until the year 9999,
+// which takes from seconds to hours. (Daily and longer steps are quick.)
 func expandable(option rrule.ROption) bool {
+	perStep := 1 // times of day in one step, which BYSETPOS counts through
 	switch option.Freq {
-	case rrule.HOURLY, rrule.MINUTELY, rrule.SECONDLY:
-		return len(option.Bysetpos)+len(option.Bymonthday)+len(option.Byyearday)+len(option.Byweekno) == 0
+	case rrule.HOURLY:
+		perStep = max(len(option.Byminute), 1) * max(len(option.Bysecond), 1)
+	case rrule.MINUTELY:
+		perStep = max(len(option.Bysecond), 1)
+	case rrule.SECONDLY:
+	default:
+		return true
 	}
-	return true
+	if len(option.Bysetpos) > 0 && !slices.ContainsFunc(option.Bysetpos, func(pos int) bool {
+		return pos <= perStep && -pos <= perStep
+	}) {
+		return false
+	}
+	if len(option.Bymonthday)+len(option.Byyearday)+len(option.Byweekno) == 0 {
+		return true
+	}
+	if option.Freq == rrule.SECONDLY {
+		return false // even a date that exists is too many seconds away
+	}
+	days, err := rrule.NewRRule(rrule.ROption{
+		Freq: rrule.DAILY, Dtstart: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC),
+		Bymonth: option.Bymonth, Bymonthday: option.Bymonthday, Byyearday: option.Byyearday,
+		Byweekno: option.Byweekno, Byweekday: option.Byweekday,
+		// The calendar repeats itself after 400 years.
+		Until: time.Date(2400, 1, 1, 0, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		return false
+	}
+	_, exists := days.Iterator()()
+	return exists
 }
 
 // reachable reports whether a rule stepping by hours, minutes or seconds

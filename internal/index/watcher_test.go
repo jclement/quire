@@ -295,3 +295,44 @@ func TestWatcherFollowsAMovedDirectory(t *testing.T) {
 	move("notes/old.md", filepath.Join(t.TempDir(), "trash"))
 	waitFor("moved out of the vault", "notes/subway.md")
 }
+
+// Two directories trading places, each with a subdirectory of the same name,
+// made fsnotify panic on Linux when single watches were taken back.
+func TestWatcherSurvivesDirectoriesTradingPlaces(t *testing.T) {
+	ix, root := startWatcher(t)
+	at := func(rel string) string { return filepath.Join(root, "notes", rel) }
+	put := func(rel string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(at(rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at(rel), []byte("# "+rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor := func(want string) {
+		t.Helper()
+		for range 80 {
+			if got := indexedPaths(t, ix); len(got) == 3 && got["notes/work/files/b.md"] && got["notes/archive/files/a.md"] && got[want] {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("indexed %v, want the two swapped and %s", indexedPaths(t, ix), want)
+	}
+	put("work/files/a.md")
+	put("archive/files/b.md")
+	time.Sleep(3 * debounceWindow)
+	for _, step := range [][2]string{{"work", "tmp"}, {"archive", "work"}, {"tmp", "archive"}} {
+		if err := os.Rename(at(step[0]), at(step[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("one.md")
+	waitFor("notes/one.md")
+	time.Sleep(2 * debounceWindow)
+	if err := os.Rename(at("one.md"), at("work/files/two.md")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("notes/work/files/two.md")
+}

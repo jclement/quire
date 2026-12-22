@@ -9,6 +9,7 @@ import { useState } from "react";
 import { api, isConflictError } from "../api/client.ts";
 import { queryKeys, useDocument } from "../api/queries.ts";
 import { docHref } from "../lib/docs.ts";
+import { flushOpenEdits } from "../lib/openEdits.ts";
 import { noAutofill } from "../lib/noAutofill.ts";
 import { useUi } from "../keys/UiContext.tsx";
 import { Modal } from "./Modal.tsx";
@@ -41,7 +42,10 @@ function RenameForm({ path, close }: { path: string; close: () => void }) {
 
   const rename = useMutation({
     meta: { inlineError: true },
-    mutationFn: () => api.rename(path, newPath.trim(), true),
+    mutationFn: async () => {
+      await flushOpenEdits(path);
+      return api.rename(path, newPath.trim(), true);
+    },
     onSuccess: (result) => {
       // The old path's caches are now lies; drop them rather than refetch 404s.
       queryClient.removeQueries({ queryKey: queryKeys.document(path) });

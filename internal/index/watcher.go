@@ -26,17 +26,11 @@ const debounceWindow = 300 * time.Millisecond
 // Watch blocks, watching the vault until ctx is cancelled. Call in a
 // goroutine after the initial FullScan.
 func (ix *Index) Watch(ctx context.Context) error {
-	w, err := fsnotify.NewWatcher()
+	w, err := watchVault(ix.Vault.Dir)
 	if err != nil {
 		return err
 	}
-	defer w.Close()
-
-	// fsnotify is non-recursive: watch every directory, and add new ones as
-	// they appear (create events for dirs).
-	if err := watchTree(w, ix.Vault.Dir); err != nil {
-		return err
-	}
+	defer func() { w.Close() }()
 
 	pending := map[string]struct{}{}
 	// A directory moved or replaced is an event or two on the directory, with
@@ -47,6 +41,29 @@ func (ix *Index) Watch(ctx context.Context) error {
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 
+	note := func(ev fsnotify.Event) {
+		if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
+			gone[ev.Name] = struct{}{}
+			timer.Reset(debounceWindow)
+		}
+		if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
+			if ev.Has(fsnotify.Create) {
+				// At once, to miss as little as possible; the pass after
+				// the burst picks up what was missed.
+				if err := watchTree(w, ev.Name); err != nil {
+					slog.Warn("watching new directory", "dir", ev.Name, "err", err)
+				}
+				arrived[ev.Name] = struct{}{}
+				timer.Reset(debounceWindow)
+			}
+			return
+		}
+		if rel, ok := ix.relMarkdownPath(ev.Name); ok {
+			pending[rel] = struct{}{}
+			timer.Reset(debounceWindow)
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -56,39 +73,21 @@ func (ix *Index) Watch(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
-				gone[ev.Name] = struct{}{}
-				timer.Reset(debounceWindow)
-			}
-			if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
-				if ev.Has(fsnotify.Create) {
-					// At once, to miss as little as possible; the pass after
-					// the burst picks up what was missed.
-					if err := watchTree(w, ev.Name); err != nil {
-						slog.Warn("watching new directory", "dir", ev.Name, "err", err)
-					}
-					arrived[ev.Name] = struct{}{}
-					timer.Reset(debounceWindow)
-				}
-				continue
-			}
-			rel, ok := ix.relMarkdownPath(ev.Name)
-			if !ok {
-				continue
-			}
-			pending[rel] = struct{}{}
-			timer.Reset(debounceWindow)
-
-		case err, ok := <-w.Errors:
-			if !ok {
-				return nil
-			}
-			slog.Warn("watcher error", "err", err)
+			note(ev)
 
 		case <-timer.C:
-			if dropWatches(w, gone) || len(arrived) > 0 {
-				if err := watchTree(w, ix.Vault.Dir); err != nil {
+			if len(arrived) > 0 || anyWatched(w, gone) {
+				// On Linux a watch is on the directory itself: it follows a
+				// move and goes on reporting the old name. Undoing single
+				// watches is no way out, since fsnotify loses track of them
+				// when names are reused, and panics. So start afresh.
+				if fresh, err := watchVault(ix.Vault.Dir); err != nil {
 					slog.Warn("watching the vault again", "err", err)
+				} else {
+					old := w
+					w = fresh
+					drain(old, note)
+					old.Close()
 				}
 			}
 			for _, dirs := range []map[string]struct{}{gone, arrived} {
@@ -108,27 +107,62 @@ func (ix *Index) Watch(ctx context.Context) error {
 	}
 }
 
-// dropWatches ends the watches at or under any of the paths, reporting
-// whether there were any. On Linux a watch is on the directory itself and
-// follows it when it moves, while still reporting its old name.
-func dropWatches(w *fsnotify.Watcher, paths map[string]struct{}) bool {
+// watchVault watches every directory under root; fsnotify is not recursive.
+func watchVault(root string) (*fsnotify.Watcher, error) {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		return nil, err
+	}
+	// Read apart from the events: fsnotify holds a lock while it reports an
+	// error, and adding a watch waits for that lock.
+	go func() {
+		for err := range w.Errors {
+			slog.Warn("watcher error", "err", err)
+		}
+	}()
+	if err := watchTree(w, root); err != nil {
+		w.Close()
+		return nil, err
+	}
+	return w, nil
+}
+
+// drain hands over the events w still holds, which closing it would drop. It
+// stops at a pause, or after a second if there is none: what comes later is
+// also reported by the watcher that took over.
+func drain(w *fsnotify.Watcher, note func(fsnotify.Event)) {
+	limit := time.After(time.Second)
+	for {
+		select {
+		case ev, ok := <-w.Events:
+			if !ok {
+				return
+			}
+			note(ev)
+		case <-time.After(20 * time.Millisecond):
+			return
+		case <-limit:
+			return
+		}
+	}
+}
+
+// anyWatched reports whether w watches a directory at or under any of paths.
+func anyWatched(w *fsnotify.Watcher, paths map[string]struct{}) bool {
 	if len(paths) == 0 {
 		return false
 	}
-	dropped := false
 	for _, watched := range w.WatchList() {
 		for dir := watched; ; dir = filepath.Dir(dir) {
 			if _, ok := paths[dir]; ok {
-				_ = w.Remove(watched) // may be gone already
-				dropped = true
-				break
+				return true
 			}
 			if dir == filepath.Dir(dir) {
 				break
 			}
 		}
 	}
-	return dropped
+	return false
 }
 
 // documentsUnder lists the documents inside the directory at abs, both those
@@ -215,12 +249,18 @@ func (ix *Index) relMarkdownPath(abs string) (string, bool) {
 
 func watchTree(w *fsnotify.Watcher, root string) error {
 	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p != root {
+			return nil // went while we looked; its parent reports that
+		}
 		if err != nil || !d.IsDir() {
 			return err
 		}
 		if strings.HasPrefix(d.Name(), ".") && p != root {
 			return filepath.SkipDir
 		}
-		return w.Add(p)
+		if err := w.Add(p); err != nil && (p == root || !errors.Is(err, fs.ErrNotExist)) {
+			return err
+		}
+		return nil
 	})
 }

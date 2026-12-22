@@ -174,3 +174,23 @@ test("a frontmatter block typed into the body is written once", async ({ page })
   await expect.poll(() => readOnDisk(rel)).toContain(`${body} more`);
   expect(readOnDisk(rel).match(/keep: this/g)).toHaveLength(1);
 });
+
+test("a rename during a conflict is refused and keeps the draft", async ({ page }) => {
+  const rel = "notes/conflict-rename.md";
+  writeOnDisk(rel, "# Conflict Rename\n\nbase\n");
+  await editorWith(page, rel, "# Conflict Rename\n\nmy draft\n");
+  writeOnDisk(rel, "# Conflict Rename\n\ntheirs\n");
+  await page.waitForTimeout(1200);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByText("This file changed on disk while you were editing.")).toBeVisible();
+
+  await page.getByLabel("Document actions").click();
+  await page.getByRole("button", { name: /rename/i }).click();
+  await page.getByLabel("New path").fill("notes/conflict-renamed.md");
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByText(/choose which version to keep/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".cm-content")).toContainText("my draft");
+  expect(readOnDisk(rel)).toContain("theirs");
+});

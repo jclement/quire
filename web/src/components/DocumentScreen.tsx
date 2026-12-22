@@ -45,6 +45,7 @@ import {
 } from "../api/queries.ts";
 import type { Document } from "../api/types.ts";
 import { formatRelativeTime } from "../lib/dates.ts";
+import { registerOpenEdits } from "../lib/openEdits.ts";
 import { docHref, DOC_TYPE_INFO } from "../lib/docs.ts";
 import { useDebouncedValue } from "../lib/useDebouncedValue.ts";
 import { useUi } from "../keys/UiContext.tsx";
@@ -162,6 +163,7 @@ function DocumentView({
     toast,
   } = useUi();
   const save = useDocumentSave(path, doc);
+  useEffect(() => registerOpenEdits(path, save.flush), [path, save.flush]);
   // The share button lights up while a live link exists for this document.
   const defaultArea = useDefaultArea();
   const navigate = useNavigate();
