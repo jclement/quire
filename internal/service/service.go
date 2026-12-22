@@ -44,9 +44,9 @@ type Service struct {
 	// Feeds serves the owner's calendar from subscribed ICS feeds; nil
 	// means no calendar (tests, and the CLI verbs).
 	Feeds *calendar.Fetcher
-	// Renamed, when set, is told of a rename once the document is at its new
-	// path. Share links use it to follow their document.
-	Renamed func(oldPath, newPath string) error
+	// Renamed, when set, is told that a document has moved, once it is at its
+	// new path. Share links use it to follow their document.
+	Renamed func(oldPath, newPath string)
 	// Now allows tests to pin the clock.
 	Now func() time.Time
 	// edits serialises re-derivable edits per path (see edits.go).

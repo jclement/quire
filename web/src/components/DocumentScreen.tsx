@@ -97,8 +97,12 @@ export function DocumentScreen({
 }) {
   const docQuery = useDocument(path);
   if (docQuery.isPending) return <SkeletonRows count={8} />;
-  if (docQuery.isError) {
-    if (docQuery.error instanceof ApiError && docQuery.error.status === 404) {
+  // A refetch that failed leaves the last version, and it stays on screen:
+  // the page may be holding text that is saved nowhere else.
+  const missing =
+    docQuery.error instanceof ApiError && docQuery.error.status === 404;
+  if (docQuery.isError && (missing || !docQuery.data)) {
+    if (missing) {
       if (notFoundFallback) return <>{notFoundFallback}</>;
       return (
         <EmptyState
@@ -190,7 +194,7 @@ function DocumentView({
     before: save.flush,
     after: (updated) => {
       if (!save.adopt(updated)) return;
-      const { body } = splitFrontmatter(updated.markdown);
+      const body = save.currentBody();
       editorRef.current?.adopt(body);
       setLiveText(body);
     },
@@ -254,7 +258,7 @@ function DocumentView({
     // save.status is the gate, not a trigger: adopt() no-ops when the text
     // already matches, so our own saves cause no churn here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.sha256, doc.markdown, mode]);
+  }, [doc.sha256, doc.markdown, mode, save.reloads]);
 
   // Read mode's "Edit table": open the grid on the nth table and, on save,
   // splice the result into the buffer and flush it through the same
@@ -509,12 +513,9 @@ function DocumentView({
                 <Suspense fallback={<SkeletonRows count={6} />}>
                   <MarkdownEditor
                     ref={editorRef}
-                    initialValue={splitFrontmatter(save.currentText()).body}
+                    initialValue={save.currentBody()}
                     onChange={(body) => {
-                      // The buffer is the body; the frontmatter is the app's and is
-                      // stitched back on from the last known text.
-                      const head = splitFrontmatter(save.currentText()).head;
-                      save.onEditorChange(head + body);
+                      save.onBodyChange(body);
                       setLiveText(body);
                     }}
                     onSave={() => void save.save()}

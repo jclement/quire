@@ -3,6 +3,7 @@ package calendar
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -284,26 +285,65 @@ func TestTitleAndUIDAreOneLine(t *testing.T) {
 	}
 }
 
-// TestAbsurdIntervalShowsOnlyTheFirst: these intervals overflow to a period
-// of zero, and dividing by it took the server down.
-func TestAbsurdIntervalShowsOnlyTheFirst(t *testing.T) {
-	day := func(d int) time.Time { return time.Date(2026, 9, d, 0, 0, 0, 0, time.UTC) }
+// startsOf expands one event from 2026-09-01 10:00 UTC with the given rule.
+func startsOf(t *testing.T, rule string, from, to time.Time) []string {
+	t.Helper()
+	cals, err := Parse([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20260901T000000Z\r\n" +
+		"DTSTART:20260901T100000Z\r\nSUMMARY:Odd\r\nRRULE:" + rule + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range Expand(cals, "f", from, to, time.UTC) {
+		out = append(out, ev.Start.Format("2T15:04:05"))
+	}
+	return out
+}
+
+func septemberDay(d int) time.Time { return time.Date(2026, 9, d, 0, 0, 0, 0, time.UTC) }
+
+// TestUnusableRulesShowOnlyTheFirst: the first four overflowed to a period
+// of zero, and dividing by it took the server down; the rest never reach a
+// time they allow, and expanding them never returned.
+func TestUnusableRulesShowOnlyTheFirst(t *testing.T) {
 	for _, rule := range []string{
 		"FREQ=HOURLY;INTERVAL=2251799813685248",
 		"FREQ=MINUTELY;INTERVAL=9007199254740992",
 		"FREQ=DAILY;INTERVAL=9223372036854775807",
 		"FREQ=WEEKLY;INTERVAL=9223372036854775807",
+		"FREQ=HOURLY;INTERVAL=2;BYHOUR=3",
+		"FREQ=HOURLY;INTERVAL=24;BYHOUR=3",
+		"FREQ=MINUTELY;INTERVAL=1440;BYHOUR=3",
+		"FREQ=MINUTELY;INTERVAL=30;BYMINUTE=15",
+		"FREQ=SECONDLY;INTERVAL=60;BYSECOND=5",
 	} {
-		cals, err := Parse([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20260901T000000Z\r\n" +
-			"DTSTART:20260901T100000Z\r\nSUMMARY:Odd\r\nRRULE:" + rule + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
-		if err != nil {
-			t.Fatal(err)
+		done := make(chan [2][]string, 1)
+		go func() {
+			done <- [2][]string{
+				startsOf(t, rule, septemberDay(1), septemberDay(2)),
+				startsOf(t, rule, septemberDay(10), septemberDay(11)),
+			}
+		}()
+		select {
+		case got := <-done:
+			if len(got[0]) != 1 || len(got[1]) != 0 {
+				t.Errorf("%s: %v on the first day and %v later, want only the first", rule, got[0], got[1])
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: still expanding", rule)
 		}
-		if got := Expand(cals, "f", day(1), day(2), time.UTC); len(got) != 1 {
-			t.Errorf("%s: %d events on the first day, want 1", rule, len(got))
-		}
-		if got := Expand(cals, "f", day(10), day(11), time.UTC); len(got) != 0 {
-			t.Errorf("%s: %d events later, want none", rule, len(got))
+	}
+}
+
+func TestFineGrainedRulesStillRepeat(t *testing.T) {
+	for rule, want := range map[string][]string{
+		"FREQ=SECONDLY;INTERVAL=172800;COUNT=3":          {"1T10:00:00", "3T10:00:00", "5T10:00:00"},
+		"FREQ=HOURLY;INTERVAL=5;BYHOUR=3;COUNT=2":        {"4T03:00:00"},
+		"FREQ=MINUTELY;INTERVAL=720;BYHOUR=22,3;COUNT=2": {"1T22:00:00", "2T22:00:00"},
+	} {
+		got := startsOf(t, rule, septemberDay(1), septemberDay(6))
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", rule, got, want)
 		}
 	}
 }

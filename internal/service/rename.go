@@ -120,21 +120,22 @@ func (s *Service) RenameDocument(oldPath, newPath string, rewriteLinks bool) (Re
 		}
 	}
 
+	// Before the old file goes: once it has, the watcher may report it gone at
+	// any moment, which revokes the share links still there.
+	if s.Renamed != nil {
+		s.Renamed(oldPath, newPath)
+	}
 	// Only the content the move copied may be deleted: an edit saved into
 	// the old path since then exists nowhere else.
 	if err := s.vaultDeleteIfUnchanged(oldPath, old.SHA256); err != nil {
+		if s.Renamed != nil {
+			s.Renamed(newPath, oldPath)
+		}
 		if errors.Is(err, vault.ErrConflict) {
 			return RenameResult{}, fmt.Errorf("%s was edited during the move, so it was kept alongside %s — copy the edit across and delete it: %w",
 				oldPath, newPath, err)
 		}
 		return RenameResult{}, err
-	}
-	// Before the index lets go of the old path, which is what tells the
-	// share links there that their document is gone.
-	if s.Renamed != nil {
-		if err := s.Renamed(oldPath, newPath); err != nil {
-			return RenameResult{}, err
-		}
 	}
 	if err := s.Index.Remove(oldPath); err != nil {
 		return RenameResult{}, err

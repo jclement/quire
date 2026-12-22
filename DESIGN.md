@@ -738,6 +738,10 @@ links along, and a document that leaves the vault (deleted, or moved by somethin
 has its links revoked, so that a new document at the old path is never published by them.
 Documents that went while quire was down are caught after the startup scan, unless the
 vault is entirely empty, which looks more like a missing mount than an emptied vault.
+Revocation is final, even if the file comes back a moment later (a git branch switch): a
+link that is dead by mistake can be made again, one that shows the wrong note cannot be
+taken back. The limit is a file replaced in place from outside: that looks exactly like an
+editor saving, so the link shows the new content.
 Share URLs are built from `base_url`, so they are only correct if it is.
 
 ## OAuth 2.1 for remote MCP

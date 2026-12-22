@@ -171,4 +171,56 @@ describe("useDocumentSave around a property edit", () => {
     ]);
     expect(hook.current.status).toBe("conflict");
   });
+
+  test("a block typed at the top of the body is not frontmatter", () => {
+    const hook = open();
+    const body = "---\nimportant\n---\nold\n";
+    act(() => hook.current.onBodyChange(body));
+    act(
+      () =>
+        void hook.current.adopt(
+          docWith("---\narea: work\n---\nold\n", "sha-2"),
+        ),
+    );
+    expect(hook.current.currentBody()).toBe(body);
+    expect(hook.current.currentText()).toBe(`---\narea: work\n---\n${body}`);
+    act(() => hook.current.onBodyChange(body + "more\n"));
+    expect(hook.current.currentText()).toBe(
+      `---\narea: work\n---\n${body}more\n`,
+    );
+  });
+
+  test("a save that collides with it is sent again, not a conflict", async () => {
+    const tagged = "---\narea: work\n---\nold\n";
+    const merged = tagged + "more\n";
+    let refuse = (_error: Error) => {};
+    putDocument.mockImplementationOnce(
+      () => new Promise((_, reject) => (refuse = reject)),
+    );
+    putDocument.mockResolvedValueOnce(docWith(merged, "sha-3"));
+    getDocument.mockResolvedValue(docWith(tagged, "sha-2"));
+    const hook = open();
+    act(() => hook.current.onBodyChange("old\nmore\n"));
+    act(() => void hook.current.save());
+    act(() => void hook.current.adopt(docWith(tagged, "sha-2")));
+    await act(async () => {
+      refuse(conflict);
+      await hook.current.flush();
+    });
+    expect(putDocument.mock.calls[1]).toEqual(["notes/x.md", merged, "sha-2"]);
+    expect(hook.current.status).toBe("saved");
+  });
+});
+
+test("undoing back to the saved text loads a version that arrived meanwhile", () => {
+  const { result, rerender } = renderHook(
+    ({ doc }) => useDocumentSave("notes/x.md", doc),
+    { wrapper, initialProps: { doc: docWith("A\n", "sha-1") } },
+  );
+  act(() => result.current.onBodyChange("A!\n"));
+  rerender({ doc: docWith("B\n", "sha-2") });
+  expect(result.current.reloads).toBe(0);
+  act(() => result.current.onBodyChange("A\n"));
+  expect(result.current.reloads).toBe(1);
+  expect(result.current.currentBody()).toBe("B\n");
 });

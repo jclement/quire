@@ -20,8 +20,14 @@ export interface DocumentSave {
   /** The server's version of the file when a 409 hit; null otherwise. */
   conflictDoc: Document | null;
   errorMessage: string | null;
-  /** Wire to the editor's onChange. */
+  /** Replaces the whole buffer, frontmatter included. */
   onEditorChange: (text: string) => void;
+  /** Wire to the editor's onChange: it holds the body, never the frontmatter. */
+  onBodyChange: (body: string) => void;
+  /** What the editor holds, or should load. */
+  currentBody: () => string;
+  /** Goes up when an open editor must load the server's version. */
+  reloads: number;
   /** Flush now (Cmd+S, blur, exiting edit mode). */
   save: () => Promise<void>;
   /**
@@ -59,7 +65,15 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
   // publishedText only matters while the buffer is dirty; see `text` below.
   const [publishedText, setPublishedText] = useState(doc.markdown);
 
+  const [reloads, setReloads] = useState(0);
+  const docRef = useRef(doc);
+  docRef.current = doc;
+
   const textRef = useRef(doc.markdown);
+  // The frontmatter that was split off when the editor last loaded. Splitting
+  // the buffer afresh would take a "---" block typed at the top of the body
+  // for frontmatter, and drop or double it.
+  const headRef = useRef(splitFrontmatter(doc.markdown).head);
   const savedTextRef = useRef(doc.markdown);
   const baseShaRef = useRef(doc.sha256);
   const inFlightRef = useRef<Promise<boolean> | null>(null);
@@ -87,12 +101,23 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
   useEffect(() => {
     if (!clean) return;
     textRef.current = doc.markdown;
+    headRef.current = splitFrontmatter(doc.markdown).head;
     savedTextRef.current = doc.markdown;
     baseShaRef.current = doc.sha256;
     setPublishedText(doc.markdown);
   }, [clean, doc.markdown, doc.sha256]);
 
   useEffect(() => () => clearTimeout(idleTimerRef.current), []);
+
+  // The buffer is back to what was last saved. If the server has moved on
+  // since, the editor skipped that version while it had unsaved text, and
+  // must load it now or its next save would replace it unseen.
+  const settle = useCallback(() => {
+    setStatus("saved");
+    if (docRef.current.sha256 !== baseShaRef.current) {
+      setReloads((count) => count + 1);
+    }
+  }, []);
 
   // Resolves true once the buffer, as it was at the call, is on the server.
   const doSave = useCallback(
@@ -110,21 +135,18 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
       if (conflictRef.current && !overrideSha) return false;
       const text = textRef.current;
       if (text === savedTextRef.current && !overrideSha) {
-        setStatus("saved");
+        settle();
         return true;
       }
-      let settle: (landed: boolean) => void = () => {};
+      let finish: (landed: boolean) => void = () => {};
       inFlightRef.current = new Promise((resolve) => {
-        settle = resolve;
+        finish = resolve;
       });
       let landed = false;
+      const base = overrideSha ?? baseShaRef.current;
       setStatus("saving");
       try {
-        const saved = await api.putDocument(
-          path,
-          text,
-          overrideSha ?? baseShaRef.current,
-        );
+        const saved = await api.putDocument(path, text, base);
         landed = true;
         baseShaRef.current = saved.sha256;
         savedTextRef.current = text;
@@ -150,6 +172,14 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
           setErrorMessage(null);
           queryClient.setQueryData(queryKeys.document(path), server);
           setStatus(textRef.current === text ? "saved" : "dirty");
+        } else if (
+          isConflictError(error) &&
+          base !== baseShaRef.current &&
+          server?.sha256 === baseShaRef.current
+        ) {
+          // What it collided with was adopted while it was on its way.
+          queuedRef.current = true;
+          setStatus("dirty");
         } else if (isConflictError(error)) {
           conflictRef.current = true;
           queuedRef.current = false;
@@ -167,11 +197,11 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
           queuedRef.current = false;
           void doSave();
         }
-        settle(landed);
+        finish(landed);
       }
       return landed;
     },
-    [path, queryClient],
+    [path, queryClient, settle],
   );
 
   const onEditorChange = useCallback(
@@ -182,14 +212,23 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
       // nothing to write, and the label should say so.
       if (text === savedTextRef.current) {
         clearTimeout(idleTimerRef.current);
-        setStatus((current) => (current === "saving" ? current : "saved"));
+        if (!inFlightRef.current) settle();
         return;
       }
       setStatus((current) => (current === "saving" ? current : "dirty"));
       clearTimeout(idleTimerRef.current);
       idleTimerRef.current = setTimeout(() => void doSave(), IDLE_SAVE_MS);
     },
-    [doSave],
+    [doSave, settle],
+  );
+
+  const onBodyChange = useCallback(
+    (body: string) => onEditorChange(headRef.current + body),
+    [onEditorChange],
+  );
+  const currentBody = useCallback(
+    () => textRef.current.slice(headRef.current.length),
+    [],
   );
 
   const save = useCallback(async () => {
@@ -223,6 +262,7 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
   const takeDisk = useCallback((): string | null => {
     if (!conflictDoc) return null;
     textRef.current = conflictDoc.markdown;
+    headRef.current = splitFrontmatter(conflictDoc.markdown).head;
     savedTextRef.current = conflictDoc.markdown;
     baseShaRef.current = conflictDoc.sha256;
     conflictRef.current = false;
@@ -243,21 +283,23 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
         // body changed as well, leave the buffer alone and let its next save
         // conflict, so the owner decides.
         const server = splitFrontmatter(next.markdown);
-        if (server.body !== splitFrontmatter(savedTextRef.current).body) {
-          return false;
-        }
+        const head = headRef.current.length;
+        if (server.body !== savedTextRef.current.slice(head)) return false;
+        const body = textRef.current.slice(head);
+        headRef.current = server.head;
         savedTextRef.current = next.markdown;
         baseShaRef.current = next.sha256;
         conflictRef.current = false;
         setConflictDoc(null);
         setErrorMessage(null);
         queryClient.setQueryData(queryKeys.document(path), next);
-        onEditorChange(server.head + splitFrontmatter(textRef.current).body);
+        onEditorChange(server.head + body);
         setPublishedText(textRef.current);
         return false;
       }
       clearTimeout(idleTimerRef.current);
       textRef.current = next.markdown;
+      headRef.current = splitFrontmatter(next.markdown).head;
       savedTextRef.current = next.markdown;
       baseShaRef.current = next.sha256;
       conflictRef.current = false;
@@ -277,6 +319,9 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
     conflictDoc,
     errorMessage,
     onEditorChange,
+    onBodyChange,
+    currentBody,
+    reloads,
     save,
     flush,
     keepMine,

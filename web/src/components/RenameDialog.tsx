@@ -47,6 +47,8 @@ function RenameForm({ path, close }: { path: string; close: () => void }) {
       queryClient.removeQueries({ queryKey: queryKeys.document(path) });
       void queryClient.invalidateQueries({ queryKey: ["documents"] });
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      // Share links follow the document to its new path.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.shares });
       void queryClient.invalidateQueries({ queryKey: queryKeys.today });
       queryClient.setQueryData(
         queryKeys.document(result.document.path),

@@ -227,11 +227,13 @@ export const api = {
     request<AreaCount[]>("/api/v1/areas", jsonInit("PUT", { areas })),
 
   /** Deletes the version with this sha; a newer one on disk is a conflict. */
-  deleteDocument: (path: string, baseSha: string | undefined) => {
-    const query = baseSha ? `?base_sha256=${baseSha}` : "";
-    return request<void>(`/api/v1/documents/${encodeVaultPath(path)}${query}`, {
-      method: "DELETE",
-    });
+  deleteDocument: (path: string, baseSha: string) => {
+    return request<void>(
+      `/api/v1/documents/${encodeVaultPath(path)}?base_sha256=${baseSha}`,
+      {
+        method: "DELETE",
+      },
+    );
   },
 
   /**

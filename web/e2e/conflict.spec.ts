@@ -114,3 +114,25 @@ test("a delete does not take a version saved since the dialog opened", async ({ 
   await expect(page.getByText(/changed since you opened it/)).toBeVisible();
   expect(readOnDisk(rel)).toContain("newer");
 });
+
+test("undoing back to the saved text shows what was saved meanwhile", async ({ page }) => {
+  const rel = "notes/conflict-undo.md";
+  writeOnDisk(rel, "# Conflict Undo\n\nbase\n");
+  await page.goto(`/doc/${rel}`);
+  await expect(page.getByText("base")).toBeVisible();
+  await page.keyboard.press("e");
+  const editor = page.locator(".cm-content");
+  await editor.click();
+  // Hold autosave off by keeping the buffer changing until the other write
+  // has reached this page.
+  await page.keyboard.type("x");
+  writeOnDisk(rel, "# Conflict Undo\n\ntheirs\n");
+  for (let i = 0; i < 6; i++) {
+    await page.waitForTimeout(250);
+    await page.keyboard.type("y");
+    await page.keyboard.press("Backspace");
+  }
+  await page.keyboard.press("Backspace");
+  await expect(editor).toContainText("theirs");
+  await expect(editor).not.toContainText("base");
+});

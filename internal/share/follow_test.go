@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jclement/quire/internal/index"
 	"github.com/jclement/quire/internal/vault"
 )
 
@@ -22,6 +23,18 @@ func TestShareStaysOnItsDocument(t *testing.T) {
 			return m.Service.DeleteDocument("notes/plan.md", "")
 		}, false},
 		{"renamed", func(t *testing.T, m *Manager) error {
+			_, err := m.Service.RenameDocument("notes/plan.md", "notes/old-plan.md", true)
+			return err
+		}, true},
+		{"renamed with the watcher quick off the mark", func(t *testing.T, m *Manager) error {
+			// The old path is reported gone as soon as the file is.
+			moved := m.Service.Renamed
+			m.Service.Renamed = func(oldPath, newPath string) {
+				if _, err := m.Service.Vault.Read(oldPath); err != nil {
+					m.DocumentChanged(index.Event{Path: oldPath, Action: "delete"})
+				}
+				moved(oldPath, newPath)
+			}
 			_, err := m.Service.RenameDocument("notes/plan.md", "notes/old-plan.md", true)
 			return err
 		}, true},

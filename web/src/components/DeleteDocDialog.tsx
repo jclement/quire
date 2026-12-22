@@ -45,7 +45,7 @@ function DeleteConfirm({ path, close }: { path: string; close: () => void }) {
 
   const remove = useMutation({
     meta: { inlineError: true },
-    mutationFn: () => api.deleteDocument(path, baseSha),
+    mutationFn: (sha: string) => api.deleteDocument(path, sha),
     onError: (error) => {
       if (!isConflictError(error)) return;
       void queryClient.invalidateQueries({
@@ -94,6 +94,10 @@ function DeleteConfirm({ path, close }: { path: string; close: () => void }) {
               ? "Not deleted: this document has changed since you opened it. Close this and check the new version first."
               : errorMessage(remove.error)}
           </p>
+        ) : !baseSha && doc.isError ? (
+          <p className="text-xs text-danger">
+            Couldn&rsquo;t load it to check — {errorMessage(doc.error)}
+          </p>
         ) : null}
         <button
           type="button"
@@ -104,8 +108,8 @@ function DeleteConfirm({ path, close }: { path: string; close: () => void }) {
         </button>
         <button
           type="button"
-          onClick={() => remove.mutate()}
-          disabled={remove.isPending || doc.isPending}
+          onClick={() => baseSha && remove.mutate(baseSha)}
+          disabled={remove.isPending || !baseSha}
           className="flex h-8 shrink-0 items-center gap-1.5 rounded border border-danger bg-danger px-2.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
         >
           <Trash2 className="size-3.5" aria-hidden="true" />

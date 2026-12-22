@@ -86,9 +86,12 @@ func (m *Manager) Revoke(token string) error { return m.Auth.RevokeShare(token) 
 // delete "Plan", write a new "Plan", and the old link would publish it. So
 // a share follows its document through a rename and ends when it goes.
 
-// DocumentRenamed keeps the document's links working at its new path.
-func (m *Manager) DocumentRenamed(oldPath, newPath string) error {
-	return m.Auth.MoveShares(oldPath, newPath)
+// DocumentRenamed keeps the document's links working at its new path. If it
+// cannot, they are revoked with the old one: the rename itself still stands.
+func (m *Manager) DocumentRenamed(oldPath, newPath string) {
+	if err := m.Auth.MoveShares(oldPath, newPath); err != nil {
+		slog.Error("share links did not follow a rename", "from", oldPath, "to", newPath, "err", err)
+	}
 }
 
 // DocumentChanged revokes a document's links once it leaves the vault,

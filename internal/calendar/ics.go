@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -66,9 +67,17 @@ type Attendee struct {
 // malformed or absurd rule (FREQ=SECONDLY) cannot stall a request.
 const maxOccurrences = 2000
 
-// maxInterval is the longest repeat believed. No real rule comes close, and
-// far past it the arithmetic on periods overflows.
-const maxInterval = 100_000
+// maxInterval is the longest repeat believed, a century in each rule's own
+// unit. Far past that, the arithmetic on periods overflows.
+var maxInterval = map[rrule.Frequency]int{
+	rrule.YEARLY:   100,
+	rrule.MONTHLY:  100 * 12,
+	rrule.WEEKLY:   100 * 53,
+	rrule.DAILY:    100 * 366,
+	rrule.HOURLY:   100 * 366 * 24,
+	rrule.MINUTELY: 100 * 366 * 24 * 60,
+	rrule.SECONDLY: 100 * 366 * 24 * 60 * 60,
+}
 
 // Parse decodes an ICS document. A feed may hold several VCALENDARs
 // back to back; all of them are returned.
@@ -271,6 +280,49 @@ func skipAhead(option rrule.ROption, start, notBefore time.Time) time.Time {
 	return start.Add(time.Duration(periods) * step)
 }
 
+// reachable reports whether a rule stepping by hours, minutes or seconds
+// ever lands on a time of day it allows. "Every 2 hours, at 3:00" from
+// 10:00 does not, and rrule-go looks for its next step forever.
+func reachable(option rrule.ROption, start time.Time) bool {
+	hour, minute, second := start.Clock()
+	var perDay, at int
+	switch option.Freq {
+	case rrule.HOURLY:
+		perDay, at = 24, hour
+	case rrule.MINUTELY:
+		perDay, at = 24*60, hour*60+minute
+	case rrule.SECONDLY:
+		perDay, at = 24*60*60, (hour*60+minute)*60+second
+	default:
+		return true
+	}
+	allowed := func(by []int, value int) bool {
+		return len(by) == 0 || slices.Contains(by, value)
+	}
+	// Day after day, the steps visit every time a multiple of this away.
+	stride := perDay
+	for rest := max(option.Interval, 1); rest != 0; {
+		stride, rest = rest, stride%rest
+	}
+	for t := at % stride; t < perDay; t += stride {
+		switch option.Freq {
+		case rrule.HOURLY:
+			if allowed(option.Byhour, t) {
+				return true
+			}
+		case rrule.MINUTELY:
+			if allowed(option.Byhour, t/60) && allowed(option.Byminute, t%60) {
+				return true
+			}
+		default:
+			if allowed(option.Byhour, t/3600) && allowed(option.Byminute, t/60%60) && allowed(option.Bysecond, t%60) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // endAfter keeps an all-day event's length in calendar days rather than
 // hours, so a one-day event across a DST change still ends at midnight.
 func endAfter(start time.Time, duration time.Duration, allDay bool) time.Time {
@@ -290,13 +342,20 @@ func recurrenceSet(master ical.Event, start, notBefore time.Time, loc *time.Loca
 	if err != nil || option == nil {
 		return nil, fmt.Errorf("recurrence rule: %v", err)
 	}
-	if option.Interval > maxInterval {
+	if option.Interval > maxInterval[option.Freq] {
 		return nil, fmt.Errorf("recurrence rule: interval %d is absurd", option.Interval)
 	}
 	if until, ok := localUntil(master.Props.Get(ical.PropRecurrenceRule).Value, start.Location()); ok {
 		option.Until = until
 	}
+	if !reachable(*option, start) {
+		return nil, fmt.Errorf("recurrence rule: never reaches an allowed time of day")
+	}
 	option.Dtstart = skipAhead(*option, start, notBefore)
+	if !reachable(*option, option.Dtstart) {
+		// Skipping across a clock change moved the steps to other hours.
+		option.Dtstart = start
+	}
 	rule, err := rrule.NewRRule(*option)
 	if err != nil {
 		return nil, err

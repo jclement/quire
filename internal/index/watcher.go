@@ -39,6 +39,9 @@ func (ix *Index) Watch(ctx context.Context) error {
 	}
 
 	pending := map[string]struct{}{}
+	// gone holds paths that may have been directories: a directory moved
+	// away is one event, on itself, with nothing said of the documents in it.
+	gone := map[string]struct{}{}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 
@@ -56,11 +59,22 @@ func (ix *Index) Watch(ctx context.Context) error {
 					if err := watchTree(w, ev.Name); err != nil {
 						slog.Warn("watching new directory", "dir", ev.Name, "err", err)
 					}
+					// Moved in, or written to before the watch was on.
+					for _, rel := range ix.markdownUnder(ev.Name) {
+						pending[rel] = struct{}{}
+						timer.Reset(debounceWindow)
+					}
 				}
 				continue
 			}
 			rel, ok := ix.relMarkdownPath(ev.Name)
 			if !ok {
+				if ev.Has(fsnotify.Remove) || ev.Has(fsnotify.Rename) {
+					if rel, err := filepath.Rel(ix.Vault.Dir, ev.Name); err == nil {
+						gone[filepath.ToSlash(rel)] = struct{}{}
+						timer.Reset(debounceWindow)
+					}
+				}
 				continue
 			}
 			pending[rel] = struct{}{}
@@ -73,12 +87,56 @@ func (ix *Index) Watch(ctx context.Context) error {
 			slog.Warn("watcher error", "err", err)
 
 		case <-timer.C:
+			for dir := range gone {
+				inside, err := ix.indexedUnder(dir)
+				if err != nil {
+					slog.Warn("finding documents of a removed directory", "dir", dir, "err", err)
+				}
+				for _, rel := range inside {
+					pending[rel] = struct{}{}
+				}
+			}
+			gone = map[string]struct{}{}
 			for rel := range pending {
 				ix.applyChange(rel)
 			}
 			pending = map[string]struct{}{}
 		}
 	}
+}
+
+// indexedUnder lists the indexed documents inside directory dir.
+func (ix *Index) indexedUnder(dir string) ([]string, error) {
+	prefix := dir + "/"
+	rows, err := ix.DB.Query("SELECT path FROM documents WHERE substr(path, 1, length(?1)) = ?1", prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		paths = append(paths, p)
+	}
+	return paths, rows.Err()
+}
+
+// markdownUnder lists the documents on disk inside the directory at abs.
+func (ix *Index) markdownUnder(abs string) []string {
+	var paths []string
+	_ = filepath.WalkDir(abs, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil // unreadable, or already gone again
+		}
+		if rel, ok := ix.relMarkdownPath(p); ok {
+			paths = append(paths, rel)
+		}
+		return nil
+	})
+	return paths
 }
 
 // applyChange indexes or removes one path depending on whether it still

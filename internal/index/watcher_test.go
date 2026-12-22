@@ -225,3 +225,49 @@ func TestWatcherIgnoresNonMarkdownAndHiddenFiles(t *testing.T) {
 		}
 	}
 }
+
+// A moved directory is one event, on the directory. Its documents used to
+// stay indexed where they were, and share links to them stayed live.
+func TestWatcherFollowsAMovedDirectory(t *testing.T) {
+	ix, root := startWatcher(t)
+	write := func(rel string) {
+		t.Helper()
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("# "+rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitFor := func(want ...string) {
+		t.Helper()
+		var got map[string]bool
+		for range 60 {
+			got = indexedPaths(t, ix)
+			ok := len(got) == len(want)
+			for _, p := range want {
+				ok = ok && got[p]
+			}
+			if ok {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("indexed %v, want %v", got, want)
+	}
+	write("notes/sub/plan.md")
+	write("notes/sub/deep/er.md")
+	write("notes/subway.md")
+	waitFor("notes/sub/plan.md", "notes/sub/deep/er.md", "notes/subway.md")
+
+	if err := os.Rename(filepath.Join(root, "notes/sub"), filepath.Join(root, "notes/archive")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("notes/archive/plan.md", "notes/archive/deep/er.md", "notes/subway.md")
+
+	if err := os.Rename(filepath.Join(root, "notes/archive"), filepath.Join(t.TempDir(), "trash")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("notes/subway.md")
+}
