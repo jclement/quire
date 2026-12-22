@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isConflictError } from "../api/client.ts";
 import { queryKeys } from "../api/queries.ts";
 import type { Document } from "../api/types.ts";
+import { splitFrontmatter } from "../lib/frontmatter.ts";
 
 const IDLE_SAVE_MS = 2_000;
 
@@ -23,6 +24,11 @@ export interface DocumentSave {
   onEditorChange: (text: string) => void;
   /** Flush now (Cmd+S, blur, exiting edit mode). */
   save: () => Promise<void>;
+  /**
+   * save, for a caller about to have the server rewrite the file: waits for
+   * the buffer to be on the server, and rejects when it cannot be.
+   */
+  flush: () => Promise<void>;
   /** Conflict: overwrite the disk version with the editor's text. */
   keepMine: () => Promise<void>;
   /** Conflict: adopt the disk version; returns its text for the editor. */
@@ -39,9 +45,10 @@ export interface DocumentSave {
   /**
    * Takes the server's version as the saved state — after a write made
    * outside the editor buffer (the properties strip) that the editor is
-   * about to load. Nothing is pending afterwards.
+   * about to load. False when the buffer holds typing the write did not
+   * include: that is kept, still to be saved, and the editor must not load.
    */
-  adopt: (doc: Document) => void;
+  adopt: (doc: Document) => boolean;
 }
 
 export function useDocumentSave(path: string, doc: Document): DocumentSave {
@@ -55,7 +62,7 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
   const textRef = useRef(doc.markdown);
   const savedTextRef = useRef(doc.markdown);
   const baseShaRef = useRef(doc.sha256);
-  const inFlightRef = useRef(false);
+  const inFlightRef = useRef<Promise<boolean> | null>(null);
   const queuedRef = useRef(false);
   const conflictRef = useRef(false);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -87,11 +94,12 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
 
   useEffect(() => () => clearTimeout(idleTimerRef.current), []);
 
+  // Resolves true once the buffer, as it was at the call, is on the server.
   const doSave = useCallback(
-    async (overrideSha?: string): Promise<void> => {
+    async (overrideSha?: string): Promise<boolean> => {
       if (inFlightRef.current) {
         queuedRef.current = true;
-        return;
+        return false;
       }
       // A 409 freezes saving until the user chooses. onEditorChange already
       // respects that, but blur and Cmd+S reach here directly — and clicking
@@ -99,13 +107,17 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
       // immediately preceded by an ordinary save carrying the same stale
       // base sha, which conflicted again and swallowed the choice. Only an
       // explicit override (keepMine/takeDisk) may write during a conflict.
-      if (conflictRef.current && !overrideSha) return;
+      if (conflictRef.current && !overrideSha) return false;
       const text = textRef.current;
       if (text === savedTextRef.current && !overrideSha) {
         setStatus("saved");
-        return;
+        return true;
       }
-      inFlightRef.current = true;
+      let settle: (landed: boolean) => void = () => {};
+      inFlightRef.current = new Promise((resolve) => {
+        settle = resolve;
+      });
+      let landed = false;
       setStatus("saving");
       try {
         const saved = await api.putDocument(
@@ -113,6 +125,7 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
           text,
           overrideSha ?? baseShaRef.current,
         );
+        landed = true;
         baseShaRef.current = saved.sha256;
         savedTextRef.current = text;
         conflictRef.current = false;
@@ -129,6 +142,7 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
         // exactly this text, the save landed and nothing is wrong.
         const server = await api.getDocument(path).catch(() => null);
         if (server && server.markdown === text) {
+          landed = true;
           baseShaRef.current = server.sha256;
           savedTextRef.current = text;
           conflictRef.current = false;
@@ -148,12 +162,14 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
           setStatus("error");
         }
       } finally {
-        inFlightRef.current = false;
+        inFlightRef.current = null;
         if (queuedRef.current && !conflictRef.current) {
           queuedRef.current = false;
           void doSave();
         }
+        settle(landed);
       }
+      return landed;
     },
     [path, queryClient],
   );
@@ -176,12 +192,24 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
     [doSave],
   );
 
-  const save = useCallback(() => {
+  const save = useCallback(async () => {
     clearTimeout(idleTimerRef.current);
     // Publish the buffer for read mode now rather than after the round-trip;
     // per-keystroke setState would re-render the whole page for nothing.
     setPublishedText(textRef.current);
-    return doSave();
+    await doSave();
+  }, [doSave]);
+
+  const flush = useCallback(async () => {
+    clearTimeout(idleTimerRef.current);
+    setPublishedText(textRef.current);
+    while (inFlightRef.current) await inFlightRef.current;
+    if (await doSave()) return;
+    throw new Error(
+      conflictRef.current
+        ? "This file changed on disk — choose which version to keep, then try again."
+        : "Your latest edits could not be saved, so nothing else was changed.",
+    );
   }, [doSave]);
 
   const keepMine = useCallback(async () => {
@@ -208,7 +236,26 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
   const currentText = useCallback(() => textRef.current, []);
 
   const adopt = useCallback(
-    (next: Document) => {
+    (next: Document): boolean => {
+      if (textRef.current !== savedTextRef.current) {
+        // Typed while the write was on its way. The strip changes only
+        // frontmatter, so the typing goes under the new frontmatter; if the
+        // body changed as well, leave the buffer alone and let its next save
+        // conflict, so the owner decides.
+        const server = splitFrontmatter(next.markdown);
+        if (server.body !== splitFrontmatter(savedTextRef.current).body) {
+          return false;
+        }
+        savedTextRef.current = next.markdown;
+        baseShaRef.current = next.sha256;
+        conflictRef.current = false;
+        setConflictDoc(null);
+        setErrorMessage(null);
+        queryClient.setQueryData(queryKeys.document(path), next);
+        onEditorChange(server.head + splitFrontmatter(textRef.current).body);
+        setPublishedText(textRef.current);
+        return false;
+      }
       clearTimeout(idleTimerRef.current);
       textRef.current = next.markdown;
       savedTextRef.current = next.markdown;
@@ -220,8 +267,9 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
       setPublishedText(next.markdown);
       queryClient.setQueryData(queryKeys.document(path), next);
       setStatus("saved");
+      return true;
     },
-    [path, queryClient],
+    [onEditorChange, path, queryClient],
   );
 
   return {
@@ -230,6 +278,7 @@ export function useDocumentSave(path: string, doc: Document): DocumentSave {
     errorMessage,
     onEditorChange,
     save,
+    flush,
     keepMine,
     takeDisk,
     text,

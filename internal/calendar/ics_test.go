@@ -283,3 +283,27 @@ func TestTitleAndUIDAreOneLine(t *testing.T) {
 		t.Errorf("title %q, uid %q: want each folded onto one line", events[0].Title, events[0].UID)
 	}
 }
+
+// TestAbsurdIntervalShowsOnlyTheFirst: these intervals overflow to a period
+// of zero, and dividing by it took the server down.
+func TestAbsurdIntervalShowsOnlyTheFirst(t *testing.T) {
+	day := func(d int) time.Time { return time.Date(2026, 9, d, 0, 0, 0, 0, time.UTC) }
+	for _, rule := range []string{
+		"FREQ=HOURLY;INTERVAL=2251799813685248",
+		"FREQ=MINUTELY;INTERVAL=9007199254740992",
+		"FREQ=DAILY;INTERVAL=9223372036854775807",
+		"FREQ=WEEKLY;INTERVAL=9223372036854775807",
+	} {
+		cals, err := Parse([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTAMP:20260901T000000Z\r\n" +
+			"DTSTART:20260901T100000Z\r\nSUMMARY:Odd\r\nRRULE:" + rule + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Expand(cals, "f", day(1), day(2), time.UTC); len(got) != 1 {
+			t.Errorf("%s: %d events on the first day, want 1", rule, len(got))
+		}
+		if got := Expand(cals, "f", day(10), day(11), time.UTC); len(got) != 0 {
+			t.Errorf("%s: %d events later, want none", rule, len(got))
+		}
+	}
+}

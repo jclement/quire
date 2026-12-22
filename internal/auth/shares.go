@@ -82,6 +82,26 @@ func (s *Store) RevokeShare(token string) error {
 	return nil
 }
 
+// RevokeSharesOf revokes every active share of the document at docPath,
+// returning how many there were.
+func (s *Store) RevokeSharesOf(docPath string) (int64, error) {
+	res, err := s.DB.Exec(`UPDATE shares SET revoked_at = ? WHERE doc_path = ? AND revoked_at = ''`,
+		time.Now().UTC().Format(time.RFC3339), docPath)
+	if err != nil {
+		return 0, fmt.Errorf("revoking shares of %s: %w", docPath, err)
+	}
+	return res.RowsAffected()
+}
+
+// MoveShares re-points the active shares of oldPath at newPath.
+func (s *Store) MoveShares(oldPath, newPath string) error {
+	_, err := s.DB.Exec(`UPDATE shares SET doc_path = ? WHERE doc_path = ? AND revoked_at = ''`, newPath, oldPath)
+	if err != nil {
+		return fmt.Errorf("moving shares of %s: %w", oldPath, err)
+	}
+	return nil
+}
+
 // ResolveShare returns the active share for token (revoked/expired shares
 // resolve as not-found, indistinguishable from never-existed) and bumps its
 // view counter.

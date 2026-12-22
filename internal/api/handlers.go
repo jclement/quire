@@ -92,7 +92,7 @@ func (s *Server) handleCreateDocument(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteDocument(w http.ResponseWriter, r *http.Request) {
-	if err := s.svc(r).DeleteDocument(r.PathValue("path")); err != nil {
+	if err := s.svc(r).DeleteDocument(r.PathValue("path"), r.URL.Query().Get("base_sha256")); err != nil {
 		writeServiceError(w, err)
 		return
 	}

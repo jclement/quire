@@ -226,10 +226,13 @@ export const api = {
   setAreas: (areas: AreaDef[]) =>
     request<AreaCount[]>("/api/v1/areas", jsonInit("PUT", { areas })),
 
-  deleteDocument: (path: string) =>
-    request<void>(`/api/v1/documents/${encodeVaultPath(path)}`, {
+  /** Deletes the version with this sha; a newer one on disk is a conflict. */
+  deleteDocument: (path: string, baseSha: string | undefined) => {
+    const query = baseSha ? `?base_sha256=${baseSha}` : "";
+    return request<void>(`/api/v1/documents/${encodeVaultPath(path)}${query}`, {
       method: "DELETE",
-    }),
+    });
+  },
 
   /**
    * Adds or removes one entity link in a frontmatter key ("put this person on

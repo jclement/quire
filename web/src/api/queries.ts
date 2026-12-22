@@ -343,7 +343,8 @@ export function useShares() {
 /**
  * Hooks around a frontmatter write made from the properties strip while
  * the editor is open: flush the buffer first (so the server rewrites what
- * is on screen), then load the server's file back into the editor.
+ * is on screen), then load the server's file back into the editor. before
+ * rejects when the buffer could not be saved, and the write is then not made.
  */
 export interface StripSync {
   before: () => Promise<void>;

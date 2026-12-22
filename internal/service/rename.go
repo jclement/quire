@@ -129,6 +129,13 @@ func (s *Service) RenameDocument(oldPath, newPath string, rewriteLinks bool) (Re
 		}
 		return RenameResult{}, err
 	}
+	// Before the index lets go of the old path, which is what tells the
+	// share links there that their document is gone.
+	if s.Renamed != nil {
+		if err := s.Renamed(oldPath, newPath); err != nil {
+			return RenameResult{}, err
+		}
+	}
 	if err := s.Index.Remove(oldPath); err != nil {
 		return RenameResult{}, err
 	}

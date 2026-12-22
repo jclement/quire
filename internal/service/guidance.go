@@ -43,7 +43,7 @@ func (s *Service) SetAgentGuidance(text string) (Document, error) {
 
 	if text == "" {
 		if exists {
-			if err := s.DeleteDocument(GuidancePath); err != nil {
+			if err := s.DeleteDocument(GuidancePath, ""); err != nil {
 				return Document{}, err
 			}
 		}

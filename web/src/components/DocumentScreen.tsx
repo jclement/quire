@@ -187,9 +187,9 @@ function DocumentView({
   // The properties strip while editing: the server rewrites the file the
   // buffer has just been flushed to, and the editor adopts the result.
   const stripSync: StripSync = {
-    before: () => save.save(),
+    before: save.flush,
     after: (updated) => {
-      save.adopt(updated);
+      if (!save.adopt(updated)) return;
       const { body } = splitFrontmatter(updated.markdown);
       editorRef.current?.adopt(body);
       setLiveText(body);

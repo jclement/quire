@@ -129,6 +129,11 @@ func runServe() error {
 
 	events := api.NewBroadcaster()
 	svc.Index.Notify = events.Publish
+	shares := share.NewManager(authStore, svc, cfg.BaseURL)
+
+	// First, so that the scan is watched too, and because until it listens
+	// the signal that asks for a profile would kill the process.
+	go memwatch.New(filepath.Join(cfg.StateDir(), "profiles"), cfg.MemoryProfileMB).Run(context.Background())
 
 	// Startup scan catches anything changed while quire was down, then the
 	// watcher takes over for live changes.
@@ -137,10 +142,18 @@ func runServe() error {
 		return fmt.Errorf("initial scan: %w", err)
 	}
 	slog.Info("index ready", "took", time.Since(start).Round(time.Millisecond))
+	if err := shares.RevokeOrphans(); err != nil {
+		return fmt.Errorf("checking share links: %w", err)
+	}
+	svc.Renamed = shares.DocumentRenamed
+	changed := func(ev index.Event) {
+		shares.DocumentChanged(ev)
+		events.Publish(ev)
+	}
+	svc.Index.Notify = changed
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go memwatch.New(filepath.Join(cfg.StateDir(), "profiles"), cfg.MemoryProfileMB).Run(ctx)
 	go func() {
 		if err := svc.Index.Watch(ctx); err != nil {
 			slog.Error("watcher stopped", "err", err)
@@ -166,7 +179,7 @@ func runServe() error {
 			committer = nil
 		} else {
 			svc.Index.Notify = func(ev index.Event) {
-				events.Publish(ev)
+				changed(ev)
 				committer.Poke()
 			}
 		}
@@ -207,7 +220,6 @@ func runServe() error {
 		}
 	}
 
-	shares := share.NewManager(authStore, svc, cfg.BaseURL)
 	apiServer := &api.Server{
 		Service: svc, Events: events, Shares: shares, Auth: authStore, Version: version,
 		Git:   committer != nil,

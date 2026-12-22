@@ -10,17 +10,17 @@ package memwatch
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -33,6 +33,8 @@ const (
 	// growth is how much larger than the last capture memory must be to
 	// earn another: a series shows what grows, one per check is noise.
 	growth = 1.25
+	// retryAfter spaces attempts when a capture fails, on a full disk say.
+	retryAfter = 5 * time.Minute
 	// keepCaptures bounds the disk used; the oldest go first.
 	keepCaptures = 10
 
@@ -57,6 +59,8 @@ type Watcher struct {
 	// read is the memory reading, replaced by tests.
 	read func() Usage
 	next uint64
+	// notBefore holds off the next attempt after a failed one.
+	notBefore time.Time
 }
 
 // New returns a watcher that captures above thresholdMB; zero or less
@@ -70,8 +74,7 @@ func New(dir string, thresholdMB int) *Watcher {
 // size, so a before and after can be compared around a suspect operation.
 func (w *Watcher) Run(ctx context.Context) {
 	request := make(chan os.Signal, 1)
-	signal.Notify(request, syscall.SIGUSR1)
-	defer signal.Stop(request)
+	defer notifyRequests(request)()
 	ticker := time.NewTicker(checkInterval)
 	defer ticker.Stop()
 	for {
@@ -79,7 +82,7 @@ func (w *Watcher) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-request:
-			w.capture("requested", w.read())
+			_ = w.capture("requested", w.read())
 		case <-ticker.C:
 			w.check()
 		}
@@ -93,37 +96,58 @@ func (w *Watcher) check() {
 	}
 	usage := w.read()
 	if usage.Resident < w.next {
+		// A spike that passed must not leave the bar so high that a later
+		// leak is never captured: doubling from here earns one again.
+		w.next = min(w.next, max(w.Threshold, 2*usage.Resident))
+		return
+	}
+	if time.Now().Before(w.notBefore) {
+		return
+	}
+	if err := w.capture("threshold", usage); err != nil {
+		w.notBefore = time.Now().Add(retryAfter)
 		return
 	}
 	w.next = uint64(float64(usage.Resident) * growth)
-	w.capture("threshold", usage)
 }
 
-func (w *Watcher) capture(reason string, usage Usage) {
+func (w *Watcher) capture(reason string, usage Usage) error {
 	stamp := time.Now().UTC().Format(stampFormat)
 	attrs := []any{"reason", reason, "resident_mb", usage.Resident >> 20,
 		"heap_mb", usage.Heap >> 20, "goroutines", usage.Goroutines}
 	if err := w.write(stamp); err != nil {
 		slog.Error("memory profile failed", append(attrs, "err", err)...)
-		return
+		return err
 	}
 	slog.Warn("memory profile written", append(attrs, "dir", w.Dir, "stamp", stamp)...)
+	return nil
 }
 
-// write saves both profiles under stamp and prunes old ones.
+// kinds are the profiles one capture holds, each in <stamp>.<kind>.pprof.
+var kinds = []string{"heap", "goroutine"}
+
+func (w *Watcher) path(stamp, kind string) string {
+	return filepath.Join(w.Dir, stamp+"."+kind+".pprof")
+}
+
+// write saves both profiles under stamp, or neither. Old captures go first,
+// so a full disk gets its space back before more is asked of it.
 func (w *Watcher) write(stamp string) error {
 	if err := os.MkdirAll(w.Dir, 0o700); err != nil {
 		return fmt.Errorf("creating profile directory: %w", err)
 	}
+	if err := w.prune(keepCaptures - 1); err != nil {
+		return err
+	}
 	// A heap profile describes the last collection, so collect first or it
 	// misses whatever grew since.
 	runtime.GC()
-	for _, name := range []string{"heap", "goroutine"} {
-		if err := writeProfile(filepath.Join(w.Dir, stamp+"."+name+".pprof"), name); err != nil {
-			return err
+	for _, kind := range kinds {
+		if err := writeProfile(w.path(stamp, kind), kind); err != nil {
+			return errors.Join(err, w.remove(stamp))
 		}
 	}
-	return w.prune()
+	return nil
 }
 
 func writeProfile(path, name string) error {
@@ -138,21 +162,44 @@ func writeProfile(path, name string) error {
 	return f.Close()
 }
 
-// prune deletes all but the newest captures. Names start with a sortable
-// timestamp, so name order is age order.
-func (w *Watcher) prune() error {
-	files, err := filepath.Glob(filepath.Join(w.Dir, "*.pprof"))
+// prune deletes all but the newest keep captures. It reads names rather than
+// matching a pattern, which a data directory called "[a]" would change the
+// meaning of, and leaves alone any file it did not name itself.
+func (w *Watcher) prune(keep int) error {
+	entries, err := os.ReadDir(w.Dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("pruning profiles: %w", err)
 	}
-	slices.Sort(files)
-	for len(files) > keepCaptures*2 {
-		if err := os.Remove(files[0]); err != nil {
+	var stamps []string
+	for _, entry := range entries {
+		for _, kind := range kinds {
+			stamp, ok := strings.CutSuffix(entry.Name(), "."+kind+".pprof")
+			if _, err := time.Parse(stampFormat, stamp); ok && err == nil {
+				stamps = append(stamps, stamp)
+			}
+		}
+	}
+	// Stamps sort by age.
+	slices.Sort(stamps)
+	stamps = slices.Compact(stamps)
+	for len(stamps) > keep {
+		if err := w.remove(stamps[0]); err != nil {
 			return fmt.Errorf("pruning profiles: %w", err)
 		}
-		files = files[1:]
+		stamps = stamps[1:]
 	}
 	return nil
+}
+
+// remove deletes whatever exists of one capture.
+func (w *Watcher) remove(stamp string) error {
+	var errs []error
+	for _, kind := range kinds {
+		if err := os.Remove(w.path(stamp, kind)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func read() Usage {

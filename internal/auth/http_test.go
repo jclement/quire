@@ -7,6 +7,7 @@
 package auth
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -254,4 +255,36 @@ func sessionCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
 	}
 	t.Fatalf("no %s cookie in response", SessionCookie)
 	return nil
+}
+
+// countingReader is an endless JSON string that counts what is read of it.
+type countingReader struct{ n int64 }
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'a'
+	}
+	if c.n == 0 {
+		copy(p, `{"id":"`)
+	}
+	c.n += int64(len(p))
+	if c.n > 8<<20 {
+		return 0, io.EOF
+	}
+	return len(p), nil
+}
+
+// TestAuthBodiesAreBounded: none of these need a login, so none may read as
+// much as a stranger cares to send.
+func TestAuthBodiesAreBounded(t *testing.T) {
+	_, mux, _ := newAuthHTTP(t)
+	for _, path := range []string{"recover", "login/begin", "login/finish", "register/begin", "register/finish", "logout"} {
+		body := &countingReader{}
+		req := httptest.NewRequest("POST", "/api/v1/auth/"+path, body)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if body.n > 2*maxBody {
+			t.Errorf("%s read %d bytes", path, body.n)
+		}
+	}
 }

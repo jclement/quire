@@ -61,6 +61,17 @@ type HTTPConfig struct {
 // query string, so it never lands in a proxy's or tunnel's access log.
 const EnrollCodeHeader = "X-Quire-Enroll-Code"
 
+// maxBody bounds every auth request. Strangers can send these, and the
+// largest real one, a passkey attestation, is a few kilobytes.
+const maxBody = 64 << 10
+
+func limitBody(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		next(w, r)
+	}
+}
+
 // Routes registers the /api/v1/auth endpoints. The credential-guessing
 // surfaces (finish/recover) are rate limited, and so is registration begin,
 // which checks the enrollment code; login begin only mints a challenge.
@@ -72,12 +83,12 @@ func (h *HTTPConfig) Routes(mux *http.ServeMux) {
 		h.beginLimiter = newRateLimiter()
 	}
 	mux.HandleFunc("GET /api/v1/auth/status", h.handleStatus)
-	mux.HandleFunc("POST /api/v1/auth/register/begin", h.limitedBy(h.beginLimiter, h.handleRegisterBegin))
-	mux.HandleFunc("POST /api/v1/auth/register/finish", h.limited(h.handleRegisterFinish))
-	mux.HandleFunc("POST /api/v1/auth/login/begin", h.handleLoginBegin)
-	mux.HandleFunc("POST /api/v1/auth/login/finish", h.limited(h.handleLoginFinish))
-	mux.HandleFunc("POST /api/v1/auth/recover", h.limited(h.handleRecover))
-	mux.HandleFunc("POST /api/v1/auth/logout", h.handleLogout)
+	mux.HandleFunc("POST /api/v1/auth/register/begin", limitBody(h.limitedBy(h.beginLimiter, h.handleRegisterBegin)))
+	mux.HandleFunc("POST /api/v1/auth/register/finish", limitBody(h.limited(h.handleRegisterFinish)))
+	mux.HandleFunc("POST /api/v1/auth/login/begin", limitBody(h.handleLoginBegin))
+	mux.HandleFunc("POST /api/v1/auth/login/finish", limitBody(h.limited(h.handleLoginFinish)))
+	mux.HandleFunc("POST /api/v1/auth/recover", limitBody(h.limited(h.handleRecover)))
+	mux.HandleFunc("POST /api/v1/auth/logout", limitBody(h.handleLogout))
 	mux.HandleFunc("GET /api/v1/auth/passkeys", h.handleListPasskeys)
 	mux.HandleFunc("DELETE /api/v1/auth/passkeys/{id}", h.handleDeletePasskey)
 }

@@ -7,6 +7,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -195,6 +197,21 @@ var capabilities = &sdk.ServerCapabilities{
 // which builds its own server; generating them was most of a request's cost.
 var schemas = sdk.NewSchemaCache()
 
+// surviving turns a panic in a tool into that call's error. The SDK runs
+// tools on goroutines of its own, out of reach of net/http's recover, so a
+// panic there would end the process.
+func surviving(next sdk.MethodHandler) sdk.MethodHandler {
+	return func(ctx context.Context, method string, req sdk.Request) (res sdk.Result, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("panic in mcp call", "method", method, "panic", r, "stack", string(debug.Stack()))
+				res, err = nil, errors.New("internal error")
+			}
+		}()
+		return next(ctx, method, req)
+	}
+}
+
 func newServer(svc *service.Service, version string, allows func(string) bool, principal auth.Principal, audit Auditor) *sdk.Server {
 	instructions := baseInstructions + workItemInstructions(svc)
 	if guidance := svc.AgentGuidance(); guidance != "" {
@@ -206,6 +223,7 @@ func newServer(svc *service.Service, version string, allows func(string) bool, p
 			Capabilities: capabilities,
 			SchemaCache:  schemas,
 		})
+	s.AddReceivingMiddleware(surviving)
 	// Tools act through a view that refuses owner-only paths (AGENTS.md)
 	// unless the caller is the owner in person: the guidance is appended to
 	// every agent's instructions, so an agent that could write it could

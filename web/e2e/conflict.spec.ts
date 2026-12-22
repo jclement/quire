@@ -79,3 +79,38 @@ test("take disk abandons the local edit", async ({ page }) => {
   await expect.poll(() => readOnDisk(rel)).toContain("theirs");
   await expect(page.locator(".cm-content")).toContainText("theirs");
 });
+
+test("a property edit during a conflict is refused and keeps the draft", async ({ page }) => {
+  const rel = "notes/conflict-tag.md";
+  writeOnDisk(rel, "# Conflict Tag\n\nbase\n");
+  await editorWith(page, rel, "# Conflict Tag\n\nmy draft\n");
+  writeOnDisk(rel, "# Conflict Tag\n\ntheirs\n");
+  await page.waitForTimeout(1200);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByText("This file changed on disk while you were editing.")).toBeVisible();
+
+  await page.getByLabel("Add tag to this document").click();
+  await page.getByLabel("Search tags").fill("urgent");
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByText(/choose which version to keep/)).toBeVisible();
+  await expect(page.locator(".cm-content")).toContainText("my draft");
+  expect(readOnDisk(rel)).not.toContain("urgent");
+});
+
+test("a delete does not take a version saved since the dialog opened", async ({ page }) => {
+  const rel = "notes/conflict-delete.md";
+  writeOnDisk(rel, "# Conflict Delete\n\nbase\n");
+  await page.goto(`/doc/${rel}`);
+  await expect(page.getByText("base")).toBeVisible();
+  await page.getByLabel("Document actions").click();
+  await page.getByRole("button", { name: /delete/i }).click();
+  await expect(page.getByRole("heading", { name: /delete conflict delete\?/i })).toBeVisible();
+
+  writeOnDisk(rel, "# Conflict Delete\n\nnewer\n");
+  await page.waitForTimeout(1200);
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+
+  await expect(page.getByText(/changed since you opened it/)).toBeVisible();
+  expect(readOnDisk(rel)).toContain("newer");
+});

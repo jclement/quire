@@ -6,7 +6,8 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Trash2 } from "lucide-react";
-import { api, errorMessage } from "../api/client.ts";
+import { useState } from "react";
+import { api, errorMessage, isConflictError } from "../api/client.ts";
 import { queryKeys, useDocument, useHealth } from "../api/queries.ts";
 import { useUi } from "../keys/UiContext.tsx";
 import { Modal } from "./Modal.tsx";
@@ -37,10 +38,20 @@ function DeleteConfirm({ path, close }: { path: string; close: () => void }) {
   // Cached when opened from the document page; the path is the fallback title.
   const doc = useDocument(path);
   const title = doc.data?.title ?? path;
+  // The version this dialog opened on. A refetch may bring a newer one while
+  // it is open, which the owner has not agreed to delete.
+  const [baseSha, setBaseSha] = useState(doc.data?.sha256);
+  if (!baseSha && doc.data) setBaseSha(doc.data.sha256);
 
   const remove = useMutation({
     meta: { inlineError: true },
-    mutationFn: () => api.deleteDocument(path),
+    mutationFn: () => api.deleteDocument(path, baseSha),
+    onError: (error) => {
+      if (!isConflictError(error)) return;
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.document(path),
+      });
+    },
     onSuccess: () => {
       queryClient.removeQueries({ queryKey: queryKeys.document(path) });
       void queryClient.invalidateQueries({ queryKey: ["documents"] });
@@ -78,7 +89,11 @@ function DeleteConfirm({ path, close }: { path: string; close: () => void }) {
       </div>
       <div className="flex items-center gap-2 px-3 py-2">
         {remove.isError ? (
-          <p className="text-xs text-danger">{errorMessage(remove.error)}</p>
+          <p className="text-xs text-danger">
+            {isConflictError(remove.error)
+              ? "Not deleted: this document has changed since you opened it. Close this and check the new version first."
+              : errorMessage(remove.error)}
+          </p>
         ) : null}
         <button
           type="button"
@@ -90,7 +105,7 @@ function DeleteConfirm({ path, close }: { path: string; close: () => void }) {
         <button
           type="button"
           onClick={() => remove.mutate()}
-          disabled={remove.isPending}
+          disabled={remove.isPending || doc.isPending}
           className="flex h-8 shrink-0 items-center gap-1.5 rounded border border-danger bg-danger px-2.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
         >
           <Trash2 className="size-3.5" aria-hidden="true" />

@@ -733,6 +733,11 @@ through the share only if the shared document **references** them — membership
 goldmark AST's link/image set, not a substring scan of the markdown, which used to mean
 that merely naming a file in prose published it. Markdown never serves through the file
 route. Revoked/expired/nonexistent are indistinguishable 404s.
+A share belongs to the document, not to the name it had: a rename in quire takes its
+links along, and a document that leaves the vault (deleted, or moved by something else)
+has its links revoked, so that a new document at the old path is never published by them.
+Documents that went while quire was down are caught after the startup scan, unless the
+vault is entirely empty, which looks more like a missing mount than an emptied vault.
 Share URLs are built from `base_url`, so they are only correct if it is.
 
 ## OAuth 2.1 for remote MCP

@@ -44,6 +44,9 @@ type Service struct {
 	// Feeds serves the owner's calendar from subscribed ICS feeds; nil
 	// means no calendar (tests, and the CLI verbs).
 	Feeds *calendar.Fetcher
+	// Renamed, when set, is told of a rename once the document is at its new
+	// path. Share links use it to follow their document.
+	Renamed func(oldPath, newPath string) error
 	// Now allows tests to pin the clock.
 	Now func() time.Time
 	// edits serialises re-derivable edits per path (see edits.go).
@@ -539,9 +542,15 @@ func (s *Service) appendToDocument(path, addition, section string) (Document, er
 // layer's rollup tools).
 func TasksFromRows(rows []index.TaskRow) []Task { return tasksFromRows(rows) }
 
-// DeleteDocument removes a document and its index rows.
-func (s *Service) DeleteDocument(path string) error {
-	if err := s.vaultDelete(path); err != nil {
+// DeleteDocument removes a document and its index rows. With a baseSHA, only
+// if the document is still that version (vault.ErrConflict otherwise): a
+// decision to delete covers what was on screen, not what was saved since.
+func (s *Service) DeleteDocument(path, baseSHA string) error {
+	remove := s.vaultDelete
+	if baseSHA != "" {
+		remove = func(rel string) error { return s.vaultDeleteIfUnchanged(rel, baseSHA) }
+	}
+	if err := remove(path); err != nil {
 		return err
 	}
 	return s.Index.Remove(path)

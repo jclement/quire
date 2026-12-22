@@ -209,6 +209,13 @@ func (ix *Index) Remove(rel string) error {
 	return nil
 }
 
+// Count returns how many documents are indexed.
+func (ix *Index) Count() (int, error) {
+	var n int
+	err := ix.reader().QueryRow("SELECT COUNT(*) FROM documents").Scan(&n)
+	return n, err
+}
+
 // FullScan walks the vault, indexing new/changed files and removing rows for
 // files that no longer exist. Cheap when nothing changed: it compares
 // (mtime, size) before re-reading content.

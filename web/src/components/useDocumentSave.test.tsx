@@ -5,9 +5,10 @@
 //
 // The rule under test: adopt the server's version when there is nothing
 // unsaved, never when there is.
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
+import { api, ApiError } from "../api/client.ts";
 import { useDocumentSave } from "./useDocumentSave.ts";
 import type { Document } from "../api/types.ts";
 
@@ -71,5 +72,103 @@ describe("useDocumentSave buffer sync", () => {
     rerender({ doc: docWith("original\n", "sha-1") });
     expect(result.current.text).toBe("original\n");
     expect(result.current.status).toBe("saved");
+  });
+});
+
+// The strip rewrites the file on the server and hands back the result. Both
+// halves have to spare what the owner has typed: a write made over a buffer
+// that never reached the server used to replace it.
+describe("useDocumentSave around a property edit", () => {
+  const putDocument = spyOn(api, "putDocument");
+  const getDocument = spyOn(api, "getDocument");
+  afterEach(() => {
+    putDocument.mockReset();
+    getDocument.mockReset();
+  });
+  const open = () =>
+    renderHook(() => useDocumentSave("notes/x.md", docWith("old\n", "sha-1")), {
+      wrapper,
+    }).result;
+  const conflict = new ApiError("CONFLICT", "changed on disk", 409);
+
+  test("a conflict refuses it, and keeps the draft", async () => {
+    putDocument.mockRejectedValue(conflict);
+    getDocument.mockResolvedValue(docWith("theirs\n", "sha-2"));
+    const hook = open();
+    act(() => hook.current.onEditorChange("my draft\n"));
+
+    await act(() => expect(hook.current.flush()).rejects.toThrow("choose"));
+    // Again, now that the conflict is already showing.
+    await act(() => expect(hook.current.flush()).rejects.toThrow("choose"));
+
+    expect(hook.current.status).toBe("conflict");
+    expect(hook.current.currentText()).toBe("my draft\n");
+  });
+
+  test("a failed save refuses it", async () => {
+    putDocument.mockRejectedValue(new Error("offline"));
+    getDocument.mockRejectedValue(new Error("offline"));
+    const hook = open();
+    act(() => hook.current.onEditorChange("my draft\n"));
+    await act(() =>
+      expect(hook.current.flush()).rejects.toThrow("not be saved"),
+    );
+  });
+
+  test("it waits for a save already on its way, and the typing since", async () => {
+    let finish: (doc: Document) => void = () => {};
+    putDocument.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = resolve)),
+    );
+    putDocument.mockResolvedValueOnce(docWith("two\n", "sha-3"));
+    const hook = open();
+    act(() => hook.current.onEditorChange("one\n"));
+    act(() => void hook.current.save());
+    act(() => hook.current.onEditorChange("two\n"));
+    const flushed = hook.current.flush();
+    await act(async () => {
+      finish(docWith("one\n", "sha-2"));
+      await flushed;
+    });
+    expect(putDocument.mock.calls.map((call) => call.slice(1))).toEqual([
+      ["one\n", "sha-1"],
+      ["two\n", "sha-2"],
+    ]);
+  });
+
+  test("typing during it is kept, under the new frontmatter", async () => {
+    const hook = open();
+    await act(() => hook.current.flush());
+    act(() => hook.current.onEditorChange("old\nand more\n"));
+    let loads = true;
+    act(() => {
+      loads = hook.current.adopt(
+        docWith("---\narea: work\n---\nold\n", "sha-2"),
+      );
+    });
+    expect(loads).toBe(false);
+
+    const merged = "---\narea: work\n---\nold\nand more\n";
+    putDocument.mockResolvedValueOnce(docWith(merged, "sha-3"));
+    await act(() => hook.current.save());
+    expect(putDocument.mock.calls[0]).toEqual(["notes/x.md", merged, "sha-2"]);
+    expect(hook.current.status).toBe("saved");
+  });
+
+  test("typing during it is left to conflict when the body changed too", async () => {
+    const hook = open();
+    act(() => hook.current.onEditorChange("old\nand more\n"));
+    act(() => void hook.current.adopt(docWith("theirs\n", "sha-2")));
+    expect(hook.current.currentText()).toBe("old\nand more\n");
+
+    putDocument.mockRejectedValue(conflict);
+    getDocument.mockResolvedValue(docWith("theirs\n", "sha-2"));
+    await act(() => hook.current.save());
+    expect(putDocument.mock.calls[0]).toEqual([
+      "notes/x.md",
+      "old\nand more\n",
+      "sha-1",
+    ]);
+    expect(hook.current.status).toBe("conflict");
   });
 });

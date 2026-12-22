@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"regexp"
 	"sort"
@@ -64,6 +65,10 @@ type Attendee struct {
 // maxOccurrences bounds one series' expansion inside a window, so a
 // malformed or absurd rule (FREQ=SECONDLY) cannot stall a request.
 const maxOccurrences = 2000
+
+// maxInterval is the longest repeat believed. No real rule comes close, and
+// far past it the arithmetic on periods overflows.
+const maxInterval = 100_000
 
 // Parse decodes an ICS document. A feed may hold several VCALENDARs
 // back to back; all of them are returned.
@@ -141,7 +146,16 @@ func Expand(cals []*ical.Calendar, feed string, from, to time.Time, loc *time.Lo
 // expandMaster yields a series' occurrences in the window, leaving out any
 // that an override (RECURRENCE-ID) replaces — Expand emits those itself,
 // at their new time, which may even fall outside the original's window.
-func expandMaster(master ical.Event, overrides map[string][]ical.Event, feed string, from, to time.Time, loc *time.Location) []Event {
+//
+// Rules come from whoever sent the invitation, so a panic in expanding one
+// costs that event and not the process.
+func expandMaster(master ical.Event, overrides map[string][]ical.Event, feed string, from, to time.Time, loc *time.Location) (events []Event) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Debug("calendar event skipped", "feed", feed, "panic", r)
+			events = nil
+		}
+	}()
 	base, ok := toEvent(master, feed, loc)
 	if !ok || cancelled(master) {
 		return nil
@@ -275,6 +289,9 @@ func recurrenceSet(master ical.Event, start, notBefore time.Time, loc *time.Loca
 	option, err := master.Props.RecurrenceRule()
 	if err != nil || option == nil {
 		return nil, fmt.Errorf("recurrence rule: %v", err)
+	}
+	if option.Interval > maxInterval {
+		return nil, fmt.Errorf("recurrence rule: interval %d is absurd", option.Interval)
 	}
 	if until, ok := localUntil(master.Props.Get(ical.PropRecurrenceRule).Value, start.Location()); ok {
 		option.Until = until

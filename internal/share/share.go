@@ -5,13 +5,16 @@
 package share
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/jclement/quire/internal/auth"
+	"github.com/jclement/quire/internal/index"
 	"github.com/jclement/quire/internal/service"
+	"github.com/jclement/quire/internal/vault"
 )
 
 // Manager creates and serves shares. baseURL is where share links point: it
@@ -77,6 +80,53 @@ func (m *Manager) List() ([]ShareInfo, error) {
 
 // Revoke revokes a share token.
 func (m *Manager) Revoke(token string) error { return m.Auth.RevokeShare(token) }
+
+// ---- Keeping a share on its document ----
+// A share names a path, and a path can come to hold a different document:
+// delete "Plan", write a new "Plan", and the old link would publish it. So
+// a share follows its document through a rename and ends when it goes.
+
+// DocumentRenamed keeps the document's links working at its new path.
+func (m *Manager) DocumentRenamed(oldPath, newPath string) error {
+	return m.Auth.MoveShares(oldPath, newPath)
+}
+
+// DocumentChanged revokes a document's links once it leaves the vault,
+// whether quire or something else removed it.
+func (m *Manager) DocumentChanged(ev index.Event) {
+	if ev.Action != "delete" {
+		return
+	}
+	n, err := m.Auth.RevokeSharesOf(ev.Path)
+	if err != nil {
+		slog.Error("share links outlived their document", "path", ev.Path, "err", err)
+	} else if n > 0 {
+		slog.Info("share links revoked with their document", "path", ev.Path, "count", n)
+	}
+}
+
+// RevokeOrphans catches up with documents that went while quire was not
+// running. A vault with no documents at all is more likely one that is not
+// mounted than one that was emptied, so that revokes nothing.
+func (m *Manager) RevokeOrphans() error {
+	docs, err := m.Service.Index.Count()
+	if err != nil || docs == 0 {
+		return err
+	}
+	shares, err := m.Auth.ListShares()
+	if err != nil {
+		return err
+	}
+	for _, sh := range shares {
+		if sh.RevokedAt != "" {
+			continue
+		}
+		if _, err := m.Service.Vault.Read(sh.DocPath); errors.Is(err, vault.ErrNotFound) {
+			m.DocumentChanged(index.Event{Path: sh.DocPath, Action: "delete"})
+		}
+	}
+	return nil
+}
 
 // Routes registers the public /s/ handlers on mux.
 func (m *Manager) Routes(mux *http.ServeMux) {
